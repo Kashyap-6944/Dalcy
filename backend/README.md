@@ -2,27 +2,30 @@
 
 Foundation for the Publy API — a platform that lets developers publish small software without managing infrastructure.
 
-This milestone ships a clean Express + TypeScript skeleton only. No deployment, auth, database, or business logic yet.
+Current milestones: HTTP foundation + ZIP upload engine. No extraction, Docker, or deployment yet.
 
 ## Folder Structure
 
 ```
 backend/
 ├── src/
-│   ├── app.ts                 # Express app factory (no listen)
-│   ├── server.ts              # Process entrypoint (binds PORT)
+│   ├── app.ts                      # Express app factory (no listen)
+│   ├── server.ts                   # Process entrypoint (binds PORT)
 │   ├── config/
-│   │   └── env.ts             # Typed environment loading
+│   │   └── env.ts                  # Typed environment loading
 │   ├── routes/
-│   │   └── health.route.ts    # GET /health
-│   ├── controllers/           # HTTP adapters (future)
-│   ├── services/              # Domain services (future)
-│   ├── middleware/            # Cross-cutting middleware (future)
-│   └── utils/                 # Shared helpers (future)
+│   │   ├── health.route.ts         # GET /health
+│   │   └── upload.route.ts         # POST /upload
+│   ├── controllers/
+│   │   └── upload.controller.ts    # Thin HTTP adapter for uploads
+│   ├── services/
+│   │   └── upload.service.ts       # Upload storage + in-memory metadata
+│   ├── middleware/
+│   │   └── upload.middleware.ts    # Multer ZIP ingest (250MB)
+│   └── utils/                      # Shared helpers (future)
+├── uploads/                        # uploads/{deploymentId}/project.zip
 ├── package.json
 ├── tsconfig.json
-├── eslint.config.mjs
-├── .prettierrc
 ├── .env.example
 └── README.md
 ```
@@ -40,19 +43,26 @@ pnpm dev
 
 API listens on `http://localhost:4000` by default.
 
-Health check:
+### Health
 
 ```bash
 curl http://localhost:4000/health
 ```
 
-Expected response:
+### Upload a ZIP
+
+```bash
+curl -X POST http://localhost:4000/upload \
+  -F "project=@./my-app.zip"
+```
+
+Expected `201` response:
 
 ```json
 {
-  "status": "ok",
-  "service": "Publy API",
-  "version": "0.1.0"
+  "success": true,
+  "deploymentId": "5c6f2d1f-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+  "message": "Project uploaded successfully."
 }
 ```
 

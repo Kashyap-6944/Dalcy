@@ -5,6 +5,7 @@
  * used by the HTTP server. Keep secrets and runtime knobs here — not
  * scattered across the codebase.
  */
+import path from 'node:path';
 import dotenv from 'dotenv';
 
 dotenv.config();
@@ -38,6 +39,15 @@ export const env = {
 
   /** API version exposed to clients. */
   version: '0.1.0',
+
+  /**
+   * Absolute path to on-disk upload root.
+   * Override with UPLOADS_DIR; defaults to <cwd>/uploads.
+   */
+  uploadsDir: path.resolve(process.env.UPLOADS_DIR ?? path.join(process.cwd(), 'uploads')),
+
+  /** Maximum accepted upload size in bytes (250MB). */
+  maxUploadBytes: 250 * 1024 * 1024,
 } as const;
 
 export type Env = typeof env;

@@ -28,3 +28,7 @@ Thumbs.db
 # Coverage / tooling
 coverage/
 .eslintcache
+
+# Uploaded project archives (keep directory via uploads/.gitkeep)
+uploads/*
+!uploads/.gitkeep
