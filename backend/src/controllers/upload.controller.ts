@@ -40,6 +40,7 @@ export async function uploadProject(req: UploadRequest, res: Response): Promise<
       success: true,
       deploymentId: result.deploymentId,
       message: 'Project uploaded and extracted successfully.',
+      analysis: result.analysis,
     });
   } catch (error) {
     if (error instanceof UploadServiceError || error instanceof ExtractorServiceError) {

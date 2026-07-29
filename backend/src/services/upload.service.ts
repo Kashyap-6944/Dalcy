@@ -2,8 +2,8 @@
  * Upload service.
  *
  * Responsibility: validate the staged ZIP on disk, hand off to the extractor,
- * record deployment metadata in memory, and return the deploymentId.
- * No framework detection, Docker, or deploy logic.
+ * run the read-only project analyzer, record deployment metadata in memory,
+ * and return the deploymentId. No Docker or deploy logic.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -12,12 +12,18 @@ import {
   extractProjectArchive,
   ExtractorServiceError,
 } from './extractor.service';
+import {
+  projectAnalyzer,
+  type ProjectAnalysis,
+} from './project-analyzer.service';
 
 /** In-memory deployment record for this milestone (no database). */
 export type DeploymentRecord = {
   deploymentId: string;
   /** Absolute path to the extracted project root. */
   projectPath: string;
+  /** Read-only analyzer metadata for later build/run milestones. */
+  analysis: ProjectAnalysis;
   originalName: string;
   sizeBytes: number;
   uploadedAt: string;
@@ -34,10 +40,11 @@ export type StoreUploadInput = {
 export type StoreUploadResult = {
   deploymentId: string;
   projectPath: string;
+  analysis: ProjectAnalysis;
 };
 
 /**
- * Finalizes a Multer-staged upload: validate ZIP → extract → record metadata.
+ * Finalizes a Multer-staged upload: validate ZIP → extract → analyze → record.
  */
 export async function storeUploadedProject(input: StoreUploadInput): Promise<StoreUploadResult> {
   const { deploymentId, file } = input;
@@ -63,9 +70,12 @@ export async function storeUploadedProject(input: StoreUploadInput): Promise<Sto
       deploymentDir: resolvedDeploymentDir,
     });
 
+    const analysis = await projectAnalyzer.analyze(projectPath);
+
     const record: DeploymentRecord = {
       deploymentId,
       projectPath,
+      analysis,
       originalName: file.originalname,
       sizeBytes: file.size,
       uploadedAt: new Date().toISOString(),
@@ -73,7 +83,7 @@ export async function storeUploadedProject(input: StoreUploadInput): Promise<Sto
 
     deployments.set(deploymentId, record);
 
-    return { deploymentId, projectPath };
+    return { deploymentId, projectPath, analysis };
   } catch (error) {
     await safeCleanupDeployment(resolvedDeploymentDir, resolvedZipPath);
 
