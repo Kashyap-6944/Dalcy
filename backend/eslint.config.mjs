@@ -8,7 +8,7 @@ import tseslint from 'typescript-eslint';
  */
 export default tseslint.config(
   {
-    ignores: ['dist/**', 'node_modules/**', 'uploads/**'],
+    ignores: ['dist/**', 'node_modules/**', 'uploads/**', 'generated/**'],
   },
   eslint.configs.recommended,
   ...tseslint.configs.recommended,

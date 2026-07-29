@@ -1,0 +1,13 @@
+FROM {{baseImage}}
+
+WORKDIR {{workingDirectory}}
+
+COPY . .
+
+RUN {{installCommand}}
+{{#if buildCommand}}
+RUN {{buildCommand}}
+{{/if}}
+EXPOSE {{exposedPort}}
+
+CMD {{{cmdJson}}}
