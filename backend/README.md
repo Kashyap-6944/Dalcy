@@ -2,7 +2,8 @@
 
 Foundation for the Publy API — a platform that lets developers publish small software without managing infrastructure.
 
-Current milestones: HTTP foundation + ZIP upload engine. No extraction, Docker, or deployment yet.
+Current milestones: HTTP foundation + ZIP upload + extraction. No framework
+detection, Docker, or deployment yet.
 
 ## Folder Structure
 
@@ -19,11 +20,12 @@ backend/
 │   ├── controllers/
 │   │   └── upload.controller.ts    # Thin HTTP adapter for uploads
 │   ├── services/
-│   │   └── upload.service.ts       # Upload storage + in-memory metadata
+│   │   ├── upload.service.ts       # Upload orchestration + in-memory metadata
+│   │   └── extractor.service.ts    # ZIP extract + single-root flatten
 │   ├── middleware/
 │   │   └── upload.middleware.ts    # Multer ZIP ingest (250MB)
 │   └── utils/                      # Shared helpers (future)
-├── uploads/                        # uploads/{deploymentId}/project.zip
+├── uploads/                        # uploads/{deploymentId}/project/
 ├── package.json
 ├── tsconfig.json
 ├── .env.example
@@ -62,7 +64,7 @@ Expected `201` response:
 {
   "success": true,
   "deploymentId": "5c6f2d1f-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
-  "message": "Project uploaded successfully."
+  "message": "Project uploaded and extracted successfully."
 }
 ```
 

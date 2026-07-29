@@ -1,17 +1,23 @@
 /**
  * Upload service.
  *
- * Responsibility: validate the staged ZIP on disk, record deployment metadata
- * in memory, and return the deploymentId. No extraction, Docker, or deploy.
+ * Responsibility: validate the staged ZIP on disk, hand off to the extractor,
+ * record deployment metadata in memory, and return the deploymentId.
+ * No framework detection, Docker, or deploy logic.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { env } from '../config/env';
+import {
+  extractProjectArchive,
+  ExtractorServiceError,
+} from './extractor.service';
 
 /** In-memory deployment record for this milestone (no database). */
 export type DeploymentRecord = {
   deploymentId: string;
-  storedPath: string;
+  /** Absolute path to the extracted project root. */
+  projectPath: string;
   originalName: string;
   sizeBytes: number;
   uploadedAt: string;
@@ -27,53 +33,69 @@ export type StoreUploadInput = {
 
 export type StoreUploadResult = {
   deploymentId: string;
+  projectPath: string;
 };
 
 /**
- * Finalizes a Multer-staged upload into a durable deployment folder entry.
+ * Finalizes a Multer-staged upload: validate ZIP → extract → record metadata.
  */
 export async function storeUploadedProject(input: StoreUploadInput): Promise<StoreUploadResult> {
   const { deploymentId, file } = input;
 
-  const expectedDir = path.join(env.uploadsDir, deploymentId);
-  const expectedPath = path.join(expectedDir, 'project.zip');
+  const deploymentDir = path.join(env.uploadsDir, deploymentId);
+  const zipPath = path.join(deploymentDir, 'project.zip');
 
-  // Absolute-path safety: Multer must have written exactly where we expect.
   const resolvedStored = path.resolve(file.path);
-  const resolvedExpected = path.resolve(expectedPath);
+  const resolvedZipPath = path.resolve(zipPath);
+  const resolvedDeploymentDir = path.resolve(deploymentDir);
 
-  if (resolvedStored !== resolvedExpected) {
-    await safeCleanup(resolvedStored, expectedDir);
+  if (resolvedStored !== resolvedZipPath) {
+    await safeCleanupDeployment(resolvedDeploymentDir, resolvedStored);
     throw new UploadServiceError('Upload path mismatch. Rejecting untrusted storage location.');
   }
 
-  await fs.access(resolvedExpected);
+  await fs.access(resolvedZipPath);
+  console.log(`Stored ZIP at ${resolvedZipPath} (${file.size} bytes)`);
 
-  const record: DeploymentRecord = {
-    deploymentId,
-    storedPath: resolvedExpected,
-    originalName: file.originalname,
-    sizeBytes: file.size,
-    uploadedAt: new Date().toISOString(),
-  };
+  try {
+    const { projectPath } = await extractProjectArchive({
+      zipPath: resolvedZipPath,
+      deploymentDir: resolvedDeploymentDir,
+    });
 
-  deployments.set(deploymentId, record);
+    const record: DeploymentRecord = {
+      deploymentId,
+      projectPath,
+      originalName: file.originalname,
+      sizeBytes: file.size,
+      uploadedAt: new Date().toISOString(),
+    };
 
-  console.log(`Stored ZIP at ${resolvedExpected} (${file.size} bytes)`);
+    deployments.set(deploymentId, record);
 
-  return { deploymentId };
+    return { deploymentId, projectPath };
+  } catch (error) {
+    await safeCleanupDeployment(resolvedDeploymentDir, resolvedZipPath);
+
+    if (error instanceof ExtractorServiceError) {
+      throw error;
+    }
+
+    if (error instanceof UploadServiceError) {
+      throw error;
+    }
+
+    throw new UploadServiceError(
+      error instanceof Error ? error.message : 'Failed to process uploaded project.',
+      500,
+    );
+  }
 }
 
-/**
- * Looks up an in-memory deployment record. Used by later milestones.
- */
 export function getDeployment(deploymentId: string): DeploymentRecord | undefined {
   return deployments.get(deploymentId);
 }
 
-/**
- * Domain error for upload failures that should map to HTTP 4xx.
- */
 export class UploadServiceError extends Error {
   readonly statusCode: number;
 
@@ -84,16 +106,18 @@ export class UploadServiceError extends Error {
   }
 }
 
-async function safeCleanup(filePath: string, directory: string): Promise<void> {
-  try {
-    await fs.unlink(filePath);
-  } catch {
-    // Best-effort cleanup only.
+async function safeCleanupDeployment(deploymentDir: string, zipPath?: string): Promise<void> {
+  if (zipPath) {
+    try {
+      await fs.unlink(zipPath);
+    } catch {
+      // Best-effort cleanup only.
+    }
   }
 
   try {
-    await fs.rmdir(directory);
+    await fs.rm(deploymentDir, { recursive: true, force: true });
   } catch {
-    // Directory may be non-empty or already removed.
+    // Best-effort cleanup only.
   }
 }
