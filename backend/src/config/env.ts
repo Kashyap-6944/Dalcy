@@ -1,0 +1,43 @@
+/**
+ * Environment configuration.
+ *
+ * Loads process env via dotenv and exposes typed, validated settings
+ * used by the HTTP server. Keep secrets and runtime knobs here — not
+ * scattered across the codebase.
+ */
+import dotenv from 'dotenv';
+
+dotenv.config();
+
+/**
+ * Parses PORT from the environment with a safe default.
+ */
+function resolvePort(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === '') {
+    return fallback;
+  }
+
+  const parsed = Number.parseInt(raw, 10);
+
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new Error(`Invalid PORT value: "${raw}"`);
+  }
+
+  return parsed;
+}
+
+export const env = {
+  /** HTTP listen port. Defaults to 4000 when unset. */
+  port: resolvePort(process.env.PORT, 4000),
+
+  /** Node runtime mode. */
+  nodeEnv: process.env.NODE_ENV ?? 'development',
+
+  /** Service identity returned by health checks and future telemetry. */
+  serviceName: 'Publy API',
+
+  /** API version exposed to clients. */
+  version: '0.1.0',
+} as const;
+
+export type Env = typeof env;

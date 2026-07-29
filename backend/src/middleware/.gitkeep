@@ -1,0 +1,1 @@
+# Middleware layer — cross-cutting Express middleware. Empty until auth/logging are needed.
