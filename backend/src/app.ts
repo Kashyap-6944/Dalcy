@@ -6,6 +6,7 @@
  * and future workers can import the same app instance.
  */
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
+import deployRouter from './routes/deploy.route';
 import healthRouter from './routes/health.route';
 import uploadRouter from './routes/upload.route';
 
@@ -14,9 +15,9 @@ import uploadRouter from './routes/upload.route';
  *
  * Extension points for later milestones:
  * - middleware/   — request logging, auth, validation
- * - routes/       — deploy, proxy control planes
+ * - routes/       — proxy / runtime control planes
  * - controllers/  — HTTP adapters over domain services
- * - services/     — framework detection, builders, runtime manager
+ * - services/     — runtime manager, reverse proxy
  */
 export function createApp(): Express {
   const app = express();
@@ -25,6 +26,7 @@ export function createApp(): Express {
 
   app.use('/health', healthRouter);
   app.use('/upload', uploadRouter);
+  app.use('/deploy', deployRouter);
 
   // Last-resort JSON error boundary so uncaught middleware errors never crash the process.
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {

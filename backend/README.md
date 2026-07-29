@@ -2,8 +2,8 @@
 
 Foundation for the Publy API — a platform that lets developers publish small software without managing infrastructure.
 
-Current milestones: HTTP foundation + ZIP upload + extraction + project analyzer.
-No Docker generation or deployment yet.
+Current milestones: upload → extract → analyze → plan → Dockerfile → build → run
+via DeploymentOrchestratorService.
 
 ## Folder Structure
 
@@ -16,18 +16,30 @@ backend/
 │   │   └── env.ts                  # Typed environment loading
 │   ├── routes/
 │   │   ├── health.route.ts         # GET /health
-│   │   └── upload.route.ts         # POST /upload
+│   │   ├── upload.route.ts         # POST /upload
+│   │   └── deploy.route.ts         # POST /deploy/:id , /deploy/:id/run
 │   ├── controllers/
-│   │   └── upload.controller.ts    # Thin HTTP adapter for uploads
+│   │   ├── upload.controller.ts    # Thin HTTP adapter for uploads
+│   │   └── deploy.controller.ts    # Thin HTTP adapter for deploy pipeline
 │   ├── services/
 │   │   ├── upload.service.ts              # Upload orchestration + metadata
 │   │   ├── extractor.service.ts           # ZIP extract + single-root flatten
 │   │   ├── project-analyzer.service.ts    # Read-only framework/runtime inspect
-│   │   └── runtime-planner.service.ts     # Deployment plan from analysis
+│   │   ├── runtime-planner.service.ts     # Deployment plan from analysis
+│   │   ├── dockerfile-generator.service.ts # Handlebars Dockerfile render
+│   │   ├── docker-builder.service.ts      # Docker CLI image build (spawn)
+│   │   ├── port-allocator.service.ts      # Host ports 3100–3999
+│   │   ├── container-runner.service.ts    # Docker CLI container run
+│   │   └── deployment-orchestrator.service.ts # Deploy pipeline coordinator
 │   ├── middleware/
 │   │   └── upload.middleware.ts    # Multer ZIP ingest (250MB)
 │   └── utils/                      # Shared helpers (future)
+├── templates/
+│   └── docker/
+│       ├── node.hbs                # Node.js Dockerfile template
+│       └── python.hbs              # Python Dockerfile template
 ├── uploads/                        # uploads/{deploymentId}/project/
+├── generated/                      # generated/{deploymentId}/Dockerfile
 ├── package.json
 ├── tsconfig.json
 ├── .env.example
@@ -95,6 +107,25 @@ Expected `201` response:
   }
 }
 ```
+
+### Deploy
+
+After a successful upload (same API process, in-memory deployment registry):
+
+```bash
+curl -X POST http://localhost:4000/deploy/{deploymentId}
+```
+
+Runs analyze → plan → Dockerfile → image build → container run via the orchestrator.
+Requires Docker CLI on the host.
+
+### Run a built image
+
+```bash
+curl -X POST http://localhost:4000/deploy/{deploymentId}/run
+```
+
+Allocates a free host port (3100–3999) and starts `publy-{deploymentId}`.
 
 ## Available Scripts
 
