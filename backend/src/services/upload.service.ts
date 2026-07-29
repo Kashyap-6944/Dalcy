@@ -2,8 +2,8 @@
  * Upload service.
  *
  * Responsibility: validate the staged ZIP on disk, hand off to the extractor,
- * run the read-only project analyzer, record deployment metadata in memory,
- * and return the deploymentId. No Docker or deploy logic.
+ * run the read-only project analyzer and runtime planner, record deployment
+ * metadata in memory, and return the deploymentId. No Docker or deploy logic.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -16,6 +16,10 @@ import {
   projectAnalyzer,
   type ProjectAnalysis,
 } from './project-analyzer.service';
+import {
+  runtimePlanner,
+  type RuntimePlan,
+} from './runtime-planner.service';
 
 /** In-memory deployment record for this milestone (no database). */
 export type DeploymentRecord = {
@@ -24,6 +28,8 @@ export type DeploymentRecord = {
   projectPath: string;
   /** Read-only analyzer metadata for later build/run milestones. */
   analysis: ProjectAnalysis;
+  /** Deployment decisions derived from analysis (null if unknown). */
+  plan: RuntimePlan | null;
   originalName: string;
   sizeBytes: number;
   uploadedAt: string;
@@ -41,10 +47,11 @@ export type StoreUploadResult = {
   deploymentId: string;
   projectPath: string;
   analysis: ProjectAnalysis;
+  plan: RuntimePlan | null;
 };
 
 /**
- * Finalizes a Multer-staged upload: validate ZIP → extract → analyze → record.
+ * Finalizes a Multer-staged upload: validate ZIP → extract → analyze → plan → record.
  */
 export async function storeUploadedProject(input: StoreUploadInput): Promise<StoreUploadResult> {
   const { deploymentId, file } = input;
@@ -52,6 +59,7 @@ export async function storeUploadedProject(input: StoreUploadInput): Promise<Sto
   const deploymentDir = path.join(env.uploadsDir, deploymentId);
   const zipPath = path.join(deploymentDir, 'project.zip');
 
+  // Absolute-path safety: Multer must have written exactly where we expect.
   const resolvedStored = path.resolve(file.path);
   const resolvedZipPath = path.resolve(zipPath);
   const resolvedDeploymentDir = path.resolve(deploymentDir);
@@ -71,11 +79,13 @@ export async function storeUploadedProject(input: StoreUploadInput): Promise<Sto
     });
 
     const analysis = await projectAnalyzer.analyze(projectPath);
+    const plan = runtimePlanner.plan(analysis);
 
     const record: DeploymentRecord = {
       deploymentId,
       projectPath,
       analysis,
+      plan,
       originalName: file.originalname,
       sizeBytes: file.size,
       uploadedAt: new Date().toISOString(),
@@ -83,7 +93,7 @@ export async function storeUploadedProject(input: StoreUploadInput): Promise<Sto
 
     deployments.set(deploymentId, record);
 
-    return { deploymentId, projectPath, analysis };
+    return { deploymentId, projectPath, analysis, plan };
   } catch (error) {
     await safeCleanupDeployment(resolvedDeploymentDir, resolvedZipPath);
 
@@ -102,10 +112,16 @@ export async function storeUploadedProject(input: StoreUploadInput): Promise<Sto
   }
 }
 
+/**
+ * Looks up an in-memory deployment record. Used by later milestones.
+ */
 export function getDeployment(deploymentId: string): DeploymentRecord | undefined {
   return deployments.get(deploymentId);
 }
 
+/**
+ * Domain error for upload failures that should map to HTTP 4xx/5xx.
+ */
 export class UploadServiceError extends Error {
   readonly statusCode: number;
 
@@ -116,6 +132,9 @@ export class UploadServiceError extends Error {
   }
 }
 
+/**
+ * Removes a failed deployment directory (ZIP + any partial extract).
+ */
 async function safeCleanupDeployment(deploymentDir: string, zipPath?: string): Promise<void> {
   if (zipPath) {
     try {

@@ -22,7 +22,8 @@ backend/
 │   ├── services/
 │   │   ├── upload.service.ts              # Upload orchestration + metadata
 │   │   ├── extractor.service.ts           # ZIP extract + single-root flatten
-│   │   └── project-analyzer.service.ts    # Read-only framework/runtime inspect
+│   │   ├── project-analyzer.service.ts    # Read-only framework/runtime inspect
+│   │   └── runtime-planner.service.ts     # Deployment plan from analysis
 │   ├── middleware/
 │   │   └── upload.middleware.ts    # Multer ZIP ingest (250MB)
 │   └── utils/                      # Shared helpers (future)
@@ -74,6 +75,22 @@ Expected `201` response:
     "buildCommand": "pnpm build",
     "startCommand": "pnpm start",
     "port": 3000,
+    "confidence": "high"
+  },
+  "plan": {
+    "runtime": "node",
+    "baseImage": "node:22-alpine",
+    "workingDirectory": "/app",
+    "installCommand": "pnpm install --frozen-lockfile",
+    "buildCommand": "pnpm build",
+    "startCommand": "pnpm start",
+    "exposedPort": 3000,
+    "outputDirectory": ".next",
+    "healthCheck": "/",
+    "environment": {
+      "PORT": "3000",
+      "NODE_ENV": "production"
+    },
     "confidence": "high"
   }
 }
