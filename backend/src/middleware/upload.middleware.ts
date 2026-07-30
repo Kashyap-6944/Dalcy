@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import multer, { MulterError } from 'multer';
 import { env } from '../config/env';
+import { deploymentLog } from '../services/deployment-log.service';
 
 /** Augments Express Request with the deployment id assigned for this upload. */
 export type UploadRequest = Request & {
@@ -71,7 +72,12 @@ const storage = multer.diskStorage({
         return;
       }
 
-      console.log(`Created deployment folder ${destination}`);
+      deploymentLog.write({
+        deploymentId,
+        source: 'UPLOAD',
+        level: 'INFO',
+        message: `Created deployment workspace at ${destination}.`,
+      });
       cb(null, destination);
     });
   },
@@ -95,7 +101,15 @@ const uploader = multer({
  * 400 responses instead of unhandled Express failures.
  */
 export function uploadProjectMiddleware(req: Request, res: Response, next: NextFunction): void {
-  console.log('Received upload');
+  const deploymentId = (req as UploadRequest).deploymentId;
+  if (deploymentId) {
+    deploymentLog.write({
+      deploymentId,
+      source: 'UPLOAD',
+      level: 'INFO',
+      message: 'Upload request received.',
+    });
+  }
 
   uploader.single('project')(req, res, (err: unknown) => {
     if (!err) {
@@ -104,6 +118,7 @@ export function uploadProjectMiddleware(req: Request, res: Response, next: NextF
     }
 
     if (err instanceof MulterError) {
+      writeUploadError(deploymentId, err.message);
       if (err.code === 'LIMIT_FILE_SIZE') {
         res.status(400).json({
           success: false,
@@ -120,6 +135,7 @@ export function uploadProjectMiddleware(req: Request, res: Response, next: NextF
     }
 
     if (err instanceof Error) {
+      writeUploadError(deploymentId, err.message);
       res.status(400).json({
         success: false,
         error: err.message,
@@ -127,9 +143,24 @@ export function uploadProjectMiddleware(req: Request, res: Response, next: NextF
       return;
     }
 
+    writeUploadError(deploymentId, 'Upload failed.');
     res.status(400).json({
       success: false,
       error: 'Upload failed.',
     });
   });
+}
+
+function writeUploadError(
+  deploymentId: string | undefined,
+  message: string,
+): void {
+  if (deploymentId) {
+    deploymentLog.write({
+      deploymentId,
+      source: 'UPLOAD',
+      level: 'ERROR',
+      message,
+    });
+  }
 }

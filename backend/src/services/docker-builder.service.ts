@@ -8,6 +8,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { deploymentLog } from './deployment-log.service';
 
 export type DockerBuildInput = {
   deploymentId: string;
@@ -52,12 +53,21 @@ export class DockerBuilderService {
       await assertPathExists(dockerfilePath, 'Dockerfile path');
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Invalid build paths.';
+      deploymentLog.write({
+        deploymentId,
+        source: 'DOCKER',
+        level: 'ERROR',
+        message,
+      });
       return { success: false, logs, error: message };
     }
 
-    console.log(`Build Started image=${imageName}`);
-    console.log(`Dockerfile=${dockerfilePath}`);
-    console.log(`Context=${projectPath}`);
+    deploymentLog.write({
+      deploymentId,
+      source: 'DOCKER',
+      level: 'INFO',
+      message: `Running docker build for ${imageName}.`,
+    });
 
     const startedAt = Date.now();
 
@@ -71,6 +81,7 @@ export class DockerBuilderService {
         projectPath,
       ],
       logs,
+      deploymentId,
     );
 
     const buildDurationMs = Date.now() - startedAt;
@@ -80,7 +91,12 @@ export class DockerBuilderService {
         extractLastError(logs) ||
         `Docker build failed with exit code ${buildResult.exitCode}.`;
 
-      console.error(`Build Failed image=${imageName} durationMs=${buildDurationMs}`);
+      deploymentLog.write({
+        deploymentId,
+        source: 'DOCKER',
+        level: 'ERROR',
+        message: `Docker build failed after ${buildDurationMs}ms: ${error}`,
+      });
 
       return {
         success: false,
@@ -92,6 +108,7 @@ export class DockerBuilderService {
     const imageIdResult = await runDockerCommand(
       ['image', 'inspect', '--format', '{{.Id}}', imageName],
       logs,
+      deploymentId,
     );
 
     const imageId =
@@ -100,6 +117,12 @@ export class DockerBuilderService {
         : '';
 
     if (!imageId) {
+      deploymentLog.write({
+        deploymentId,
+        source: 'DOCKER',
+        level: 'ERROR',
+        message: `Image id for "${imageName}" could not be resolved.`,
+      });
       return {
         success: false,
         logs,
@@ -107,10 +130,12 @@ export class DockerBuilderService {
       };
     }
 
-    console.log('Build Finished');
-    console.log(`Duration=${buildDurationMs}ms`);
-    console.log(`Image Name=${imageName}`);
-    console.log(`Image Id=${imageId}`);
+    deploymentLog.write({
+      deploymentId,
+      source: 'DOCKER',
+      level: 'SUCCESS',
+      message: `Image ${imageName} built successfully in ${buildDurationMs}ms.`,
+    });
 
     return {
       success: true,
@@ -135,7 +160,11 @@ type CommandResult = {
  * Spawns `docker` with the given args, appending stdout/stderr lines to `logs`.
  * Prefer spawn over exec so output can be streamed to clients in a later milestone.
  */
-function runDockerCommand(args: string[], logs: string[]): Promise<CommandResult> {
+function runDockerCommand(
+  args: string[],
+  logs: string[],
+  deploymentId: string,
+): Promise<CommandResult> {
   return new Promise((resolve) => {
     const child = spawn('docker', args, {
       windowsHide: true,
@@ -150,12 +179,12 @@ function runDockerCommand(args: string[], logs: string[]): Promise<CommandResult
 
     child.stdout.on('data', (chunk: string) => {
       stdout += chunk;
-      appendLogChunks(logs, chunk, 'stdout');
+      appendLogChunks(logs, chunk, 'stdout', deploymentId);
     });
 
     child.stderr.on('data', (chunk: string) => {
       stderr += chunk;
-      appendLogChunks(logs, chunk, 'stderr');
+      appendLogChunks(logs, chunk, 'stderr', deploymentId);
     });
 
     child.on('error', (error) => {
@@ -164,6 +193,12 @@ function runDockerCommand(args: string[], logs: string[]): Promise<CommandResult
           ? 'Docker CLI not found. Install Docker and ensure `docker` is on PATH.'
           : error.message;
       logs.push(`[error] ${message}`);
+      deploymentLog.write({
+        deploymentId,
+        source: 'DOCKER',
+        level: 'ERROR',
+        message,
+      });
       resolve({ exitCode: 1, stdout, stderr: stderr || message });
     });
 
@@ -177,13 +212,24 @@ function runDockerCommand(args: string[], logs: string[]): Promise<CommandResult
   });
 }
 
-function appendLogChunks(logs: string[], chunk: string, stream: 'stdout' | 'stderr'): void {
+function appendLogChunks(
+  logs: string[],
+  chunk: string,
+  stream: 'stdout' | 'stderr',
+  deploymentId: string,
+): void {
   const lines = chunk.split(/\r?\n/);
   for (const line of lines) {
     if (line.length === 0) {
       continue;
     }
     logs.push(`[${stream}] ${line}`);
+    deploymentLog.write({
+      deploymentId,
+      source: 'DOCKER',
+      level: stream === 'stderr' ? 'WARNING' : 'INFO',
+      message: line,
+    });
   }
 }
 

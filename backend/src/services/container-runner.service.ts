@@ -1,15 +1,20 @@
 /**
  * Container runner service.
  *
- * Responsibility: start a built Publy image with `docker run -d`, publishing
- * an allocated host port to the container's listen port from RuntimePlan.
- * No Nginx, SSL, volumes, networks, restart policies, or health checks.
+ * Allocates a host port and coordinates container startup through
+ * DockerClientService. This service never executes Docker CLI commands itself.
  */
-import { spawn } from 'node:child_process';
+import {
+  dockerClient,
+  type DockerClientService,
+  type DockerContainerInspection,
+} from './docker-client.service';
 import {
   portAllocator,
   PortAllocatorError,
+  type PortAllocatorService,
 } from './port-allocator.service';
+import { deploymentLog } from './deployment-log.service';
 import type { RuntimePlan } from './runtime-planner.service';
 
 export type ContainerRunInput = {
@@ -24,6 +29,8 @@ export type ContainerRunSuccess = {
   containerName: string;
   hostPort: number;
   containerPort: number;
+  startedAt: string;
+  status: 'running';
   startupDurationMs: number;
   logs: string[];
 };
@@ -38,9 +45,14 @@ export type ContainerRunFailure = {
 export type ContainerRunResult = ContainerRunSuccess | ContainerRunFailure;
 
 /**
- * Runs one detached container per deployment via Docker CLI (`spawn`).
+ * Runs and verifies one detached container per deployment.
  */
 export class ContainerRunnerService {
+  constructor(
+    private readonly docker: DockerClientService = dockerClient,
+    private readonly ports: PortAllocatorService = portAllocator,
+  ) {}
+
   /**
    * Allocates a host port, then:
    * `docker run -d --name publy-{id} -p HOST:CONTAINER IMAGE`
@@ -54,7 +66,7 @@ export class ContainerRunnerService {
     const startedAt = Date.now();
 
     try {
-      hostPort = await portAllocator.allocate();
+      hostPort = await this.ports.allocate();
     } catch (error) {
       const message =
         error instanceof PortAllocatorError
@@ -62,36 +74,54 @@ export class ContainerRunnerService {
           : error instanceof Error
             ? error.message
             : 'Failed to allocate host port.';
+      deploymentLog.write({
+        deploymentId,
+        source: 'CONTAINER',
+        level: 'ERROR',
+        message,
+      });
       return { success: false, logs, error: message };
     }
 
-    console.log(`Allocated Port ${hostPort}`);
+    deploymentLog.write({
+      deploymentId,
+      source: 'CONTAINER',
+      level: 'INFO',
+      message: `Allocated host port ${hostPort}.`,
+    });
 
-    const args = [
-      'run',
-      '-d',
-      '--name',
+    if (!(await this.docker.imageExists(input.imageName))) {
+      this.ports.release(hostPort);
+      deploymentLog.write({
+        deploymentId,
+        source: 'CONTAINER',
+        level: 'ERROR',
+        message: `Image "${input.imageName}" does not exist.`,
+      });
+      return {
+        success: false,
+        logs,
+        error: `Image "${input.imageName}" does not exist.`,
+        hostPort,
+      };
+    }
+
+    const environment = {
+      ...input.plan.environment,
+      PORT: String(containerPort),
+    };
+    const result = await this.docker.runContainer({
       containerName,
-      '-p',
-      `${hostPort}:${containerPort}`,
-    ];
-
-    for (const [key, value] of Object.entries(input.plan.environment ?? {})) {
-      args.push('-e', `${key}=${value}`);
-    }
-
-    // Ensure the process inside the container listens on the planned port.
-    if (!input.plan.environment?.PORT) {
-      args.push('-e', `PORT=${containerPort}`);
-    }
-
-    args.push(input.imageName);
-
-    const result = await runDockerCommand(args, logs);
-    const startupDurationMs = Date.now() - startedAt;
+      imageName: input.imageName,
+      hostPort,
+      containerPort,
+      environment,
+    });
+    logs.push(...result.logs);
+    writeCommandLogs(deploymentId, 'CONTAINER', result.logs);
 
     if (result.exitCode !== 0) {
-      portAllocator.release(hostPort);
+      this.ports.release(hostPort);
 
       const error =
         extractLastError(logs) ||
@@ -108,7 +138,7 @@ export class ContainerRunnerService {
     const containerId = result.stdout.trim().split(/\r?\n/).filter(Boolean).at(-1) || '';
 
     if (!containerId) {
-      portAllocator.release(hostPort);
+      this.ports.release(hostPort);
       return {
         success: false,
         logs,
@@ -117,80 +147,99 @@ export class ContainerRunnerService {
       };
     }
 
-    console.log('Container Started');
-    console.log(`Container ID ${containerId}`);
-    console.log(`Startup Duration ${startupDurationMs}ms`);
+    deploymentLog.write({
+      deploymentId,
+      source: 'CONTAINER',
+      level: 'SUCCESS',
+      message: `Container ${containerName} started.`,
+    });
+
+    const inspection = await this.waitForRunningContainer(
+      deploymentId,
+      containerName,
+      logs,
+    );
+    const startupDurationMs = Date.now() - startedAt;
+
+    if (!inspection?.running) {
+      const containerLogs = await this.docker.getContainerLogs(containerName);
+      logs.push(...containerLogs.logs);
+      writeCommandLogs(deploymentId, 'APPLICATION', containerLogs.logs);
+      this.ports.release(hostPort);
+
+      return {
+        success: false,
+        logs,
+        error: inspection
+          ? `Container exited during startup (status=${inspection.status}, exitCode=${inspection.exitCode}).`
+          : 'Container did not reach running state within 10 seconds.',
+        hostPort,
+      };
+    }
+
+    deploymentLog.write({
+      deploymentId,
+      source: 'CONTAINER',
+      level: 'SUCCESS',
+      message: `Health check passed; container is running (${startupDurationMs}ms).`,
+    });
+    const applicationLogs = await this.docker.getContainerLogs(containerName);
+    logs.push(...applicationLogs.logs);
+    writeCommandLogs(deploymentId, 'APPLICATION', applicationLogs.logs);
 
     return {
       success: true,
-      containerId,
+      containerId: inspection.id,
       containerName,
       hostPort,
       containerPort,
+      startedAt: inspection.startedAt,
+      status: 'running',
       startupDurationMs,
       logs,
     };
+  }
+
+  private async waitForRunningContainer(
+    deploymentId: string,
+    containerName: string,
+    logs: string[],
+  ): Promise<DockerContainerInspection | null> {
+    const deadline = Date.now() + 10_000;
+
+    while (Date.now() < deadline) {
+      const inspection = await this.docker.inspectContainer(containerName);
+
+      if (!inspection) {
+        await delay(250);
+        continue;
+      }
+
+      logs.push(`[inspect] status=${inspection.status}`);
+
+      if (
+        inspection.running ||
+        inspection.status === 'exited' ||
+        inspection.status === 'dead'
+      ) {
+        deploymentLog.write({
+          deploymentId,
+          source: 'CONTAINER',
+          level: inspection.running ? 'INFO' : 'WARNING',
+          message: `Container status is ${inspection.status}.`,
+        });
+        return inspection;
+      }
+
+      await delay(250);
+    }
+
+    return this.docker.inspectContainer(containerName);
   }
 }
 
 /** Shared singleton for deploy run API and orchestrator. */
 export const containerRunner = new ContainerRunnerService();
-
-type CommandResult = {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-};
-
-function runDockerCommand(args: string[], logs: string[]): Promise<CommandResult> {
-  return new Promise((resolve) => {
-    const child = spawn('docker', args, {
-      windowsHide: true,
-      env: process.env,
-    });
-
-    let stdout = '';
-    let stderr = '';
-
-    child.stdout.setEncoding('utf8');
-    child.stderr.setEncoding('utf8');
-
-    child.stdout.on('data', (chunk: string) => {
-      stdout += chunk;
-      appendLogChunks(logs, chunk, 'stdout');
-    });
-
-    child.stderr.on('data', (chunk: string) => {
-      stderr += chunk;
-      appendLogChunks(logs, chunk, 'stderr');
-    });
-
-    child.on('error', (error) => {
-      const message = error.message.includes('ENOENT')
-        ? 'Docker CLI not found. Install Docker and ensure `docker` is on PATH.'
-        : error.message;
-      logs.push(`[error] ${message}`);
-      resolve({ exitCode: 1, stdout, stderr: stderr || message });
-    });
-
-    child.on('close', (code) => {
-      resolve({
-        exitCode: code ?? 1,
-        stdout,
-        stderr,
-      });
-    });
-  });
-}
-
-function appendLogChunks(logs: string[], chunk: string, stream: 'stdout' | 'stderr'): void {
-  for (const line of chunk.split(/\r?\n/)) {
-    if (line.length === 0) {
-      continue;
-    }
-    logs.push(`[${stream}] ${line}`);
-  }
-}
 
 function extractLastError(logs: string[]): string | undefined {
   for (let i = logs.length - 1; i >= 0; i -= 1) {
@@ -200,6 +249,23 @@ function extractLastError(logs: string[]): string | undefined {
     }
   }
   return undefined;
+}
+
+function writeCommandLogs(
+  deploymentId: string,
+  source: 'CONTAINER' | 'APPLICATION',
+  logs: string[],
+): void {
+  for (const line of logs) {
+    const match = line.match(/^\[(stdout|stderr|error)\]\s?(.*)$/);
+    deploymentLog.write({
+      deploymentId,
+      source,
+      level:
+        match?.[1] === 'stderr' || match?.[1] === 'error' ? 'ERROR' : 'INFO',
+      message: match?.[2] ?? line,
+    });
+  }
 }
 
 function assertSafeDeploymentId(deploymentId: string): string {
@@ -220,11 +286,6 @@ function assertSafeDeploymentId(deploymentId: string): string {
   return trimmed;
 }
 
-/**
- * Checks that a local image tag exists (used by the /run API).
- */
-export async function imageExists(imageName: string): Promise<boolean> {
-  const logs: string[] = [];
-  const result = await runDockerCommand(['image', 'inspect', imageName], logs);
-  return result.exitCode === 0;
+function delay(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }

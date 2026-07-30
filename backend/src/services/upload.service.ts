@@ -8,6 +8,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { env } from '../config/env';
+import { deploymentLog } from './deployment-log.service';
 import {
   extractProjectArchive,
   ExtractorServiceError,
@@ -70,16 +71,22 @@ export async function storeUploadedProject(input: StoreUploadInput): Promise<Sto
   }
 
   await fs.access(resolvedZipPath);
-  console.log(`Stored ZIP at ${resolvedZipPath} (${file.size} bytes)`);
+  deploymentLog.write({
+    deploymentId,
+    source: 'UPLOAD',
+    level: 'SUCCESS',
+    message: `Stored archive (${file.size} bytes).`,
+  });
 
   try {
     const { projectPath } = await extractProjectArchive({
+      deploymentId,
       zipPath: resolvedZipPath,
       deploymentDir: resolvedDeploymentDir,
     });
 
-    const analysis = await projectAnalyzer.analyze(projectPath);
-    const plan = runtimePlanner.plan(analysis);
+    const analysis = await projectAnalyzer.analyze(projectPath, deploymentId);
+    const plan = runtimePlanner.plan(analysis, deploymentId);
 
     const record: DeploymentRecord = {
       deploymentId,

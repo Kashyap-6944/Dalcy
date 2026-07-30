@@ -1,0 +1,180 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { ExternalLink, LoaderCircle, X } from "lucide-react";
+import { getApiErrorMessage } from "@/api/deploymentApi";
+import { ActivityTimeline } from "@/components/dashboard/ActivityTimeline";
+import { DeploymentLogs } from "@/components/dashboard/DeploymentLogs";
+import { DeploymentStatusBadge } from "@/components/dashboard/DeploymentStatusBadge";
+import { useDeployment } from "@/hooks/useDeployment";
+
+interface DeploymentDetailsDrawerProps {
+  deploymentId: string | null;
+  onClose: () => void;
+}
+
+function displayValue(value: string | number | null | undefined) {
+  return value === null || value === undefined || value === "" ? "—" : value;
+}
+
+function formatDate(value: string | null | undefined) {
+  if (!value) return "—";
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "long",
+  }).format(new Date(value));
+}
+
+export function DeploymentDetailsDrawer({
+  deploymentId,
+  onClose,
+}: DeploymentDetailsDrawerProps) {
+  const [activeTab, setActiveTab] = useState<
+    "overview" | "activity" | "logs"
+  >(
+    "overview",
+  );
+  const deploymentQuery = useDeployment(deploymentId);
+
+  useEffect(() => {
+    if (!deploymentId) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [deploymentId, onClose]);
+
+  if (!deploymentId) return null;
+
+  const deployment = deploymentQuery.data;
+  const rows = deployment
+    ? [
+        ["Deployment ID", deployment.deploymentId],
+        ["Framework", deployment.framework],
+        ["Runtime", deployment.runtime],
+        ["Image Name", deployment.imageName],
+        ["Container Name", deployment.containerName],
+        ["Container ID", deployment.containerId],
+        ["Host Port", deployment.hostPort],
+        ["Started At", formatDate(deployment.startedAt)],
+        ["Completed At", formatDate(deployment.completedAt)],
+      ]
+    : [];
+  const url =
+    deployment?.url ??
+    (deployment?.hostPort
+      ? `http://localhost:${deployment.hostPort}`
+      : null);
+
+  return (
+    <div className="fixed inset-0 z-50">
+      <button
+        className="absolute inset-0 bg-black/65 backdrop-blur-[2px]"
+        onClick={onClose}
+        aria-label="Close deployment details"
+      />
+      <aside
+        className="absolute inset-y-0 right-0 w-full max-w-lg overflow-y-auto border-l border-white/[0.1] bg-[#0b0b0d] p-6 shadow-2xl shadow-black"
+        aria-label="Deployment details"
+      >
+        <div className="flex items-start justify-between">
+          <div>
+            <p className="text-xs font-medium uppercase tracking-wider text-zinc-600">
+              Deployment details
+            </p>
+            <h2 className="mt-2 text-xl font-semibold text-zinc-100">
+              {deployment?.applicationName ??
+                deployment?.imageName ??
+                "Deployment"}
+            </h2>
+          </div>
+          <button
+            onClick={onClose}
+            className="rounded-lg p-2 text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-100"
+            aria-label="Close"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div className="mt-6 flex border-b border-white/[0.08]">
+          {(["overview", "activity", "logs"] as const).map((tab) => (
+            <button
+              key={tab}
+              onClick={() => setActiveTab(tab)}
+              className={`relative px-4 pb-3 text-sm font-medium capitalize transition-colors ${
+                activeTab === tab
+                  ? "text-zinc-100 after:absolute after:inset-x-0 after:-bottom-px after:h-px after:bg-blue-400"
+                  : "text-zinc-500 hover:text-zinc-300"
+              }`}
+            >
+              {tab}
+            </button>
+          ))}
+        </div>
+
+        {activeTab === "overview" && deploymentQuery.isPending && (
+          <div className="flex h-64 items-center justify-center">
+            <LoaderCircle className="h-5 w-5 animate-spin text-zinc-500" />
+          </div>
+        )}
+
+        {activeTab === "overview" && deploymentQuery.isError && (
+          <div className="mt-8 rounded-lg border border-red-400/15 bg-red-400/[0.06] p-4 text-sm text-red-300">
+            {getApiErrorMessage(deploymentQuery.error)}
+          </div>
+        )}
+
+        {activeTab === "overview" && deployment && (
+          <>
+            <div className="mt-6">
+              <DeploymentStatusBadge status={deployment.status} />
+            </div>
+            <dl className="mt-6 divide-y divide-white/[0.06] rounded-xl border border-white/[0.08] bg-white/[0.02] px-4">
+              {rows.map(([label, value]) => (
+                <div
+                  key={label}
+                  className="grid grid-cols-[130px_1fr] gap-4 py-3.5"
+                >
+                  <dt className="text-xs text-zinc-600">{label}</dt>
+                  <dd className="break-all font-mono text-xs text-zinc-300">
+                    {displayValue(value)}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+            <div className="mt-6">
+              <p className="mb-2 text-xs text-zinc-600">URL</p>
+              {url ? (
+                <a
+                  href={url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between rounded-lg border border-white/[0.08] bg-white/[0.03] px-4 py-3 font-mono text-xs text-blue-300 transition-colors hover:border-blue-400/20 hover:bg-blue-400/[0.05]"
+                >
+                  {url}
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              ) : (
+                <p className="text-sm text-zinc-600">Not available</p>
+              )}
+            </div>
+          </>
+        )}
+
+        {activeTab === "activity" && (
+          <div className="mt-6">
+            <ActivityTimeline deploymentId={deploymentId} />
+          </div>
+        )}
+
+        {activeTab === "logs" && (
+          <div className="mt-6">
+            <DeploymentLogs deploymentId={deploymentId} />
+          </div>
+        )}
+      </aside>
+    </div>
+  );
+}

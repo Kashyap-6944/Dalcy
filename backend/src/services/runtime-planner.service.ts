@@ -15,6 +15,7 @@ import type {
   ProjectFramework,
   ProjectRuntime,
 } from './project-analyzer.service';
+import { deploymentLog } from './deployment-log.service';
 
 /** Subset of analyzer metadata accepted by the planner. */
 export type RuntimePlanInput = Pick<
@@ -70,16 +71,34 @@ export class RuntimePlannerService {
    * Produces a deployment plan from analyzer metadata.
    * Returns `null` when the framework is unknown / unsupported.
    */
-  plan(metadata: RuntimePlanInput): RuntimePlan | null {
+  plan(
+    metadata: RuntimePlanInput,
+    deploymentId?: string,
+  ): RuntimePlan | null {
+    if (deploymentId) {
+      deploymentLog.write({
+        deploymentId,
+        source: 'PLANNER',
+        level: 'INFO',
+        message: `Planning runtime for ${metadata.framework}.`,
+      });
+    }
+
     if (metadata.framework === 'unknown') {
-      console.log('Runtime plan: unknown framework → null');
+      writePlannerWarning(
+        deploymentId,
+        'Unable to plan runtime for an unknown framework.',
+      );
       return null;
     }
 
     const strategy = FRAMEWORK_STRATEGIES[metadata.framework];
 
     if (!strategy) {
-      console.log(`Runtime plan: no strategy for framework "${metadata.framework}" → null`);
+      writePlannerWarning(
+        deploymentId,
+        `No runtime strategy exists for "${metadata.framework}".`,
+      );
       return null;
     }
 
@@ -111,9 +130,14 @@ export class RuntimePlannerService {
       confidence,
     };
 
-    console.log(
-      `Runtime plan: framework=${metadata.framework} image=${result.baseImage} port=${result.exposedPort}`,
-    );
+    if (deploymentId) {
+      deploymentLog.write({
+        deploymentId,
+        source: 'PLANNER',
+        level: 'SUCCESS',
+        message: `Runtime planned with ${result.baseImage} on port ${result.exposedPort}.`,
+      });
+    }
 
     return result;
   }
@@ -174,6 +198,20 @@ const FRAMEWORK_STRATEGIES: Partial<Record<ProjectFramework, FrameworkPlanStrate
     skipBuild: true,
   },
 };
+
+function writePlannerWarning(
+  deploymentId: string | undefined,
+  message: string,
+): void {
+  if (deploymentId) {
+    deploymentLog.write({
+      deploymentId,
+      source: 'PLANNER',
+      level: 'WARNING',
+      message,
+    });
+  }
+}
 
 function resolveInstallCommand(
   packageManager: PackageManager,

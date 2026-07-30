@@ -11,6 +11,7 @@
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { deploymentLog } from './deployment-log.service';
 
 /** Supported framework identifiers returned by the analyzer. */
 export type ProjectFramework =
@@ -54,36 +55,68 @@ export class ProjectAnalyzerService {
   /**
    * Analyzes `projectPath` (typically uploads/{deploymentId}/project/).
    */
-  async analyze(projectPath: string): Promise<ProjectAnalysis> {
+  async analyze(
+    projectPath: string,
+    deploymentId?: string,
+  ): Promise<ProjectAnalysis> {
     const root = path.resolve(projectPath);
-    await assertDirectory(root);
-
-    const packageJson = await readPackageJson(root);
-    const requirementsTxt = await readTextFile(root, 'requirements.txt');
-    const hasTsconfig = await pathExists(path.join(root, 'tsconfig.json'));
-    const hasPyproject = await pathExists(path.join(root, 'pyproject.toml'));
-
-    let analysis: ProjectAnalysis;
-
-    if (packageJson) {
-      analysis = await analyzeNodeProject(root, packageJson, hasTsconfig);
-    } else if (requirementsTxt !== null || hasPyproject) {
-      analysis = analyzePythonProject(requirementsTxt ?? '', hasPyproject);
-    } else {
-      analysis = {
-        framework: 'unknown',
-        language: 'unknown',
-        runtime: 'unknown',
-        packageManager: 'unknown',
-        buildCommand: '',
-        startCommand: '',
-        port: 3000,
-        confidence: 'low',
-      };
+    if (deploymentId) {
+      deploymentLog.write({
+        deploymentId,
+        source: 'ANALYZER',
+        level: 'INFO',
+        message: 'Analyzing project structure.',
+      });
     }
 
-    logAnalysis(analysis);
-    return analysis;
+    try {
+      await assertDirectory(root);
+
+      const packageJson = await readPackageJson(root);
+      const requirementsTxt = await readTextFile(root, 'requirements.txt');
+      const hasTsconfig = await pathExists(path.join(root, 'tsconfig.json'));
+      const hasPyproject = await pathExists(path.join(root, 'pyproject.toml'));
+
+      let analysis: ProjectAnalysis;
+
+      if (packageJson) {
+        analysis = await analyzeNodeProject(root, packageJson, hasTsconfig);
+      } else if (requirementsTxt !== null || hasPyproject) {
+        analysis = analyzePythonProject(requirementsTxt ?? '', hasPyproject);
+      } else {
+        analysis = {
+          framework: 'unknown',
+          language: 'unknown',
+          runtime: 'unknown',
+          packageManager: 'unknown',
+          buildCommand: '',
+          startCommand: '',
+          port: 3000,
+          confidence: 'low',
+        };
+      }
+
+      if (deploymentId) {
+        deploymentLog.write({
+          deploymentId,
+          source: 'ANALYZER',
+          level: 'SUCCESS',
+          message: `Detected ${analysis.framework} (${analysis.language}, ${analysis.packageManager}).`,
+        });
+      }
+      return analysis;
+    } catch (error) {
+      if (deploymentId) {
+        deploymentLog.write({
+          deploymentId,
+          source: 'ANALYZER',
+          level: 'ERROR',
+          message:
+            error instanceof Error ? error.message : 'Project analysis failed.',
+        });
+      }
+      throw error;
+    }
   }
 }
 
@@ -345,13 +378,6 @@ async function inferNodeEntry(root: string, packageJson: PackageJson): Promise<s
 
 function hasDependency(deps: Record<string, string>, name: string): boolean {
   return Object.prototype.hasOwnProperty.call(deps, name);
-}
-
-function logAnalysis(analysis: ProjectAnalysis): void {
-  console.log(`Detected framework: ${analysis.framework}`);
-  console.log(`Detected package manager: ${analysis.packageManager}`);
-  console.log(`Detected language: ${analysis.language}`);
-  console.log(`Detected runtime: ${analysis.runtime}`);
 }
 
 async function readPackageJson(root: string): Promise<PackageJson | null> {

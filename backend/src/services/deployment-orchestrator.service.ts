@@ -10,8 +10,11 @@
  */
 import path from 'node:path';
 import { containerRunner } from './container-runner.service';
+import { deploymentActivity } from './deployment-activity.service';
+import { deploymentLog } from './deployment-log.service';
 import { dockerBuilder } from './docker-builder.service';
 import { dockerfileGenerator } from './dockerfile-generator.service';
+import { deploymentRegistry } from './deployment-registry.service';
 import { projectAnalyzer, type ProjectAnalysis } from './project-analyzer.service';
 import { runtimePlanner, type RuntimePlan } from './runtime-planner.service';
 import { getDeployment } from './upload.service';
@@ -35,6 +38,8 @@ export type DeploymentContainerInfo = {
   containerName: string;
   hostPort: number;
   containerPort: number;
+  startedAt: string;
+  status: 'running';
   /** Alias of hostPort for older clients. */
   port: number;
 };
@@ -75,8 +80,15 @@ export class DeploymentOrchestratorService {
 
     const log = (message: string) => {
       const line = `[Deployment ${id}] ${message}`;
-      console.log(line);
       logs.push(line);
+      if (id) {
+        deploymentLog.write({
+          deploymentId: id,
+          source: 'SYSTEM',
+          level: 'INFO',
+          message,
+        });
+      }
     };
 
     try {
@@ -96,21 +108,54 @@ export class DeploymentOrchestratorService {
         );
       }
 
+      if (!deploymentRegistry.get(id)) {
+        deploymentRegistry.create({ deploymentId: id, status: 'UPLOADED' });
+      }
+
       // --- 1. Analyze -------------------------------------------------------
       currentStage = 'analyze';
       log('Starting Analysis');
+      deploymentActivity.record({
+        deploymentId: id,
+        stage: 'PROJECT_ANALYSIS_STARTED',
+        level: 'INFO',
+        message: 'Project analysis started',
+      });
       let analysis: ProjectAnalysis;
 
       try {
-        analysis = await projectAnalyzer.analyze(deployment.projectPath);
+        analysis = await projectAnalyzer.analyze(deployment.projectPath, id);
       } catch (error) {
         return fail(id, 'analyze', toErrorMessage(error), logs, startedAt);
       }
 
+      deploymentRegistry.update(id, {
+        status: 'ANALYZED',
+        framework: analysis.framework,
+        runtime: analysis.runtime,
+      });
+      deploymentActivity.record({
+        deploymentId: id,
+        stage: 'PROJECT_ANALYZED',
+        level: 'SUCCESS',
+        message: `${formatFramework(analysis.framework)} detected`,
+        metadata: {
+          framework: analysis.framework,
+          runtime: analysis.runtime,
+          packageManager: analysis.packageManager,
+        },
+      });
+
       // --- 2. Runtime plan --------------------------------------------------
       currentStage = 'runtime-plan';
       log('Planning Runtime');
-      const runtimePlan = runtimePlanner.plan(analysis);
+      deploymentActivity.record({
+        deploymentId: id,
+        stage: 'RUNTIME_PLANNING_STARTED',
+        level: 'INFO',
+        message: 'Runtime planning started',
+      });
+      const runtimePlan = runtimePlanner.plan(analysis, id);
 
       if (!runtimePlan) {
         return fail(
@@ -122,9 +167,29 @@ export class DeploymentOrchestratorService {
         );
       }
 
+      deploymentRegistry.update(id, {
+        status: 'PLANNED',
+      });
+      deploymentActivity.record({
+        deploymentId: id,
+        stage: 'RUNTIME_PLANNED',
+        level: 'SUCCESS',
+        message: 'Runtime planned',
+        metadata: {
+          baseImage: runtimePlan.baseImage,
+          containerPort: runtimePlan.exposedPort,
+        },
+      });
+
       // --- 3. Dockerfile ----------------------------------------------------
       currentStage = 'dockerfile';
       log('Generating Dockerfile');
+      deploymentActivity.record({
+        deploymentId: id,
+        stage: 'DOCKERFILE_GENERATION_STARTED',
+        level: 'INFO',
+        message: 'Dockerfile generation started',
+      });
       let dockerfilePath: string;
 
       try {
@@ -133,10 +198,25 @@ export class DeploymentOrchestratorService {
       } catch (error) {
         return fail(id, 'dockerfile', toErrorMessage(error), logs, startedAt);
       }
+      deploymentActivity.record({
+        deploymentId: id,
+        stage: 'DOCKERFILE_GENERATED',
+        level: 'SUCCESS',
+        message: 'Dockerfile generated',
+      });
 
       // --- 4. Image build ---------------------------------------------------
       currentStage = 'docker-build';
       log('Building Image');
+      deploymentActivity.record({
+        deploymentId: id,
+        stage: 'DOCKER_BUILD_STARTED',
+        level: 'INFO',
+        message: 'Docker image build started',
+      });
+      deploymentRegistry.update(id, {
+        status: 'BUILDING',
+      });
       const buildResult = await dockerBuilder.build({
         deploymentId: id,
         projectPath: deployment.projectPath,
@@ -157,10 +237,32 @@ export class DeploymentOrchestratorService {
         imageId: buildResult.imageId,
         buildDurationMs: buildResult.buildDurationMs,
       };
+      deploymentActivity.record({
+        deploymentId: id,
+        stage: 'DOCKER_BUILD_COMPLETED',
+        level: 'SUCCESS',
+        message: 'Docker image built',
+        metadata: {
+          imageName: image.imageName,
+          imageId: image.imageId,
+          durationMs: image.buildDurationMs,
+        },
+      });
+
+      deploymentRegistry.update(id, {
+        imageName: image.imageName,
+        imageId: image.imageId,
+      });
 
       // --- 5. Container run -------------------------------------------------
       currentStage = 'container-run';
       log('Running Container');
+      deploymentActivity.record({
+        deploymentId: id,
+        stage: 'CONTAINER_STARTING',
+        level: 'INFO',
+        message: 'Container starting',
+      });
       const runResult = await containerRunner.run({
         deploymentId: id,
         imageName: image.imageName,
@@ -173,8 +275,39 @@ export class DeploymentOrchestratorService {
       }
 
       logs.push(...runResult.logs);
+      deploymentActivity.record({
+        deploymentId: id,
+        stage: 'CONTAINER_RUNNING',
+        level: 'SUCCESS',
+        message: 'Container started',
+        metadata: {
+          containerId: runResult.containerId,
+          containerName: runResult.containerName,
+          hostPort: runResult.hostPort,
+        },
+      });
+
+      deploymentRegistry.update(id, {
+        status: 'RUNNING',
+        containerId: runResult.containerId,
+        containerName: runResult.containerName,
+        hostPort: runResult.hostPort,
+        url: `http://localhost:${runResult.hostPort}`,
+        startedAt: runResult.startedAt,
+        completedAt: new Date().toISOString(),
+      });
 
       log('Deployment Complete');
+      deploymentActivity.record({
+        deploymentId: id,
+        stage: 'DEPLOYMENT_COMPLETED',
+        level: 'SUCCESS',
+        message: 'Deployment completed',
+        metadata: {
+          durationMs: Date.now() - startedAt,
+          url: `http://localhost:${runResult.hostPort}`,
+        },
+      });
 
       return {
         success: true,
@@ -187,6 +320,8 @@ export class DeploymentOrchestratorService {
           containerName: runResult.containerName,
           hostPort: runResult.hostPort,
           containerPort: runResult.containerPort,
+          startedAt: runResult.startedAt,
+          status: runResult.status,
           port: runResult.hostPort,
         },
         duration: Date.now() - startedAt,
@@ -208,7 +343,28 @@ function fail(
   logs: string[],
   startedAt: number,
 ): DeploymentFailure {
-  console.error(`[Deployment ${deploymentId}] Failed at ${failedStage}: ${error}`);
+  if (deploymentRegistry.get(deploymentId)) {
+    deploymentRegistry.update(deploymentId, {
+      status: 'FAILED',
+      completedAt: new Date().toISOString(),
+    });
+  }
+
+  if (deploymentId) {
+    deploymentLog.write({
+      deploymentId,
+      source: 'SYSTEM',
+      level: 'ERROR',
+      message: `Deployment failed at ${failedStage}: ${error}`,
+    });
+    deploymentActivity.record({
+      deploymentId,
+      stage: 'FAILED',
+      level: 'ERROR',
+      message: error,
+      metadata: { failedStage },
+    });
+  }
 
   return {
     success: false,
@@ -222,4 +378,10 @@ function fail(
 
 function toErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Unexpected deployment failure.';
+}
+
+function formatFramework(framework: string): string {
+  return framework === 'nextjs'
+    ? 'Next.js'
+    : framework.charAt(0).toUpperCase() + framework.slice(1);
 }

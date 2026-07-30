@@ -8,6 +8,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import Handlebars from 'handlebars';
+import { deploymentLog } from './deployment-log.service';
 import type { RuntimePlan } from './runtime-planner.service';
 
 /** Absolute roots resolved from process cwd (backend package root). */
@@ -55,6 +56,12 @@ export class DockerfileGeneratorService {
   async generate(plan: RuntimePlan, deploymentId: string): Promise<GenerateDockerfileResult> {
     const safeDeploymentId = assertSafeDeploymentId(deploymentId);
     const templateName = RUNTIME_TEMPLATES[plan.runtime];
+    deploymentLog.write({
+      deploymentId: safeDeploymentId,
+      source: 'DOCKER',
+      level: 'INFO',
+      message: `Generating Dockerfile for ${plan.runtime}.`,
+    });
 
     if (!templateName) {
       throw new DockerfileGeneratorError(
@@ -92,9 +99,12 @@ export class DockerfileGeneratorService {
     await fs.mkdir(outputDir, { recursive: true });
     await fs.writeFile(dockerfilePath, contents, 'utf8');
 
-    console.log(
-      `Dockerfile generated: runtime=${plan.runtime} template=${templateName} path=${dockerfilePath}`,
-    );
+    deploymentLog.write({
+      deploymentId: safeDeploymentId,
+      source: 'DOCKER',
+      level: 'SUCCESS',
+      message: `Dockerfile generated with ${templateName}.`,
+    });
 
     return {
       dockerfilePath,

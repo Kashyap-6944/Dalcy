@@ -6,9 +6,13 @@
  * and future workers can import the same app instance.
  */
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
+import deploymentActivityRouter from './routes/deployment-activity.route';
+import deploymentLogRouter from './routes/deployment-log.route';
 import deployRouter from './routes/deploy.route';
+import deploymentsRouter from './routes/deployments.route';
 import healthRouter from './routes/health.route';
 import uploadRouter from './routes/upload.route';
+import { deploymentLog } from './services/deployment-log.service';
 
 /**
  * Creates a configured Express application.
@@ -26,11 +30,25 @@ export function createApp(): Express {
 
   app.use('/health', healthRouter);
   app.use('/upload', uploadRouter);
+  app.use(deploymentActivityRouter);
+  app.use(deploymentLogRouter);
+  app.use('/api/v1', deploymentActivityRouter);
+  app.use('/api/v1', deploymentLogRouter);
   app.use('/deploy', deployRouter);
+  app.use('/deployments', deploymentsRouter);
 
   // Last-resort JSON error boundary so uncaught middleware errors never crash the process.
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-    console.error('Unhandled request error', err);
+    const deploymentId = readDeploymentIdFromUrl(_req.originalUrl);
+    if (deploymentId) {
+      deploymentLog.write({
+        deploymentId,
+        source: 'SYSTEM',
+        level: 'ERROR',
+        message:
+          err instanceof Error ? err.message : 'Unhandled request error.',
+      });
+    }
 
     if (res.headersSent) {
       return;
@@ -43,4 +61,8 @@ export function createApp(): Express {
   });
 
   return app;
+}
+
+function readDeploymentIdFromUrl(url: string): string | undefined {
+  return url.match(/\/deploy\/([^/?]+)/)?.[1];
 }
