@@ -1,6 +1,11 @@
 FROM {{baseImage}}
 
 WORKDIR {{workingDirectory}}
+ENV CI=true
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+{{#each provisionCommands}}
+RUN {{{this}}}
+{{/each}}
 
 COPY . .
 

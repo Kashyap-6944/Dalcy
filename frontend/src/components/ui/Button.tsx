@@ -3,6 +3,7 @@
 import { motion } from "framer-motion";
 import Link from "next/link";
 import { ReactNode } from "react";
+import { easeOutSoft, hoverLift, tapPress, transition } from "@/lib/publishing-motion";
 
 interface ButtonProps {
   children: ReactNode;
@@ -29,6 +30,7 @@ const sizes = {
   lg: "h-12 px-6 text-[15px] rounded-xl gap-2",
 };
 
+/** Shared button chrome — 1px lift on hover, soft press. No Material ripple. */
 export function Button({
   children,
   href,
@@ -39,19 +41,37 @@ export function Button({
   type = "button",
   disabled = false,
 }: ButtonProps) {
-  const classes = `inline-flex items-center justify-center font-medium transition-colors disabled:opacity-50 disabled:pointer-events-none ${variants[variant]} ${sizes[size]} ${className}`;
+  const classes = `inline-flex items-center justify-center font-medium transition-colors duration-200 disabled:opacity-50 disabled:pointer-events-none ${variants[variant]} ${sizes[size]} ${className}`;
 
   if (href) {
+    const isExternal = href.startsWith("http://") || href.startsWith("https://");
+    const inner = (
+      <motion.span
+        className="inline-flex items-center justify-center gap-2"
+        whileHover={hoverLift}
+        whileTap={tapPress}
+        transition={transition.fast}
+      >
+        {children}
+      </motion.span>
+    );
+
+    if (isExternal) {
+      return (
+        <a
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={classes}
+        >
+          {inner}
+        </a>
+      );
+    }
+
     return (
       <Link href={href} className={classes}>
-        <motion.span
-          className="inline-flex items-center justify-center gap-2"
-          whileHover={{ scale: 1.02 }}
-          whileTap={{ scale: 0.98 }}
-          transition={{ type: "spring", stiffness: 400, damping: 25 }}
-        >
-          {children}
-        </motion.span>
+        {inner}
       </Link>
     );
   }
@@ -62,9 +82,9 @@ export function Button({
       onClick={onClick}
       disabled={disabled}
       className={classes}
-      whileHover={{ scale: disabled ? 1 : 1.02 }}
-      whileTap={{ scale: disabled ? 1 : 0.98 }}
-      transition={{ type: "spring", stiffness: 400, damping: 25 }}
+      whileHover={disabled ? undefined : hoverLift}
+      whileTap={disabled ? undefined : tapPress}
+      transition={{ duration: 0.2, ease: easeOutSoft }}
     >
       {children}
     </motion.button>

@@ -4,19 +4,27 @@
  * Responsibility: wire deploy HTTP paths. Mounted at /deploy by the Express app.
  */
 import { Router } from 'express';
+import { deployProject } from '../controllers/deploy.controller';
 import {
-  deployProject,
-  runDeploymentContainer,
-} from '../controllers/deploy.controller';
+  deleteDeployment,
+  getDeploymentRecord,
+  restartDeployment,
+  stopDeployment,
+} from '../controllers/deployment-management.controller';
 
 const deployRouter: Router = Router();
 
 /**
  * POST /:deploymentId/run
- * Runs a previously built image with an allocated host port.
- * Registered before /:deploymentId so "run" is not captured as an id segment.
+ * Runs the complete orchestrated pipeline, including container startup.
  */
-deployRouter.post('/:deploymentId/run', runDeploymentContainer);
+deployRouter.post('/:deploymentId/run', deployProject);
+
+/** Read and manage one deployment. */
+deployRouter.get('/:deploymentId', getDeploymentRecord);
+deployRouter.post('/:deploymentId/stop', stopDeployment);
+deployRouter.post('/:deploymentId/restart', restartDeployment);
+deployRouter.delete('/:deploymentId', deleteDeployment);
 
 /**
  * POST /:deploymentId

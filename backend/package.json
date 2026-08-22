@@ -24,12 +24,14 @@
     "express": "^4.21.2",
     "extract-zip": "^2.0.1",
     "handlebars": "^4.7.9",
+    "http-proxy": "^1.18.1",
     "multer": "^2.2.0"
   },
   "devDependencies": {
     "@eslint/js": "^9.18.0",
     "@types/express": "^5.0.0",
     "@types/handlebars": "^4.1.0",
+    "@types/http-proxy": "^1.17.17",
     "@types/multer": "^2.2.0",
     "@types/node": "^22.10.5",
     "eslint": "^9.18.0",

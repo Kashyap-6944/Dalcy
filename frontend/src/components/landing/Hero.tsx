@@ -1,7 +1,7 @@
 "use client";
 
 import { motion } from "framer-motion";
-import { ArrowRight, Terminal } from "lucide-react";
+import { WaitlistCta } from "@/components/landing/WaitlistCta";
 import { Button } from "@/components/ui/Button";
 
 export function Hero() {
@@ -47,16 +47,14 @@ export function Hero() {
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.6, delay: 0.28, ease: [0.22, 1, 0.36, 1] }}
-          className="mt-10 flex flex-col items-center justify-center gap-3 sm:flex-row"
+          className="mt-10"
         >
-          <Button href="/publish" size="lg">
-            Publish App
-            <ArrowRight className="h-4 w-4" />
-          </Button>
-          <Button href="#cli" variant="secondary" size="lg">
-            <Terminal className="h-4 w-4" />
-            See the CLI
-          </Button>
+          <WaitlistCta />
+          <div className="mt-5">
+            <Button href="/" variant="ghost" size="sm">
+              Try the demo
+            </Button>
+          </div>
         </motion.div>
       </div>
     </section>

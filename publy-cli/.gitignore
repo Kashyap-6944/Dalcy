@@ -1,0 +1,15 @@
+# Dependencies
+node_modules/
+
+# Compiled CLI
+dist/
+
+# Local configuration and logs
+.env
+*.log
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

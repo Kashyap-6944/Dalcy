@@ -9,8 +9,15 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import extract from 'extract-zip';
+import { deploymentLog } from './deployment-log.service';
+import {
+  formatByteSize,
+  sanitizeProjectTree,
+  type SanitizationResult,
+} from './packaging-exclusions.service';
 
 export type ExtractArchiveInput = {
+  deploymentId: string;
   /** Absolute path to the staged project.zip. */
   zipPath: string;
   /** Absolute path to uploads/{deploymentId}. */
@@ -20,6 +27,8 @@ export type ExtractArchiveInput = {
 export type ExtractArchiveResult = {
   /** Absolute path to uploads/{deploymentId}/project. */
   projectPath: string;
+  /** Artifact exclusion result applied after extraction. */
+  sanitization: SanitizationResult;
 };
 
 /**
@@ -46,8 +55,12 @@ export async function extractProjectArchive(
   const deploymentDir = path.resolve(input.deploymentDir);
   const projectPath = path.join(deploymentDir, 'project');
 
-  console.log(`Received ZIP ${zipPath}`);
-  console.log(`Extraction started → ${projectPath}`);
+  deploymentLog.write({
+    deploymentId: input.deploymentId,
+    source: 'UPLOAD',
+    level: 'INFO',
+    message: `Extracting archive to ${projectPath}.`,
+  });
 
   try {
     await fs.mkdir(projectPath, { recursive: true });
@@ -56,25 +69,41 @@ export async function extractProjectArchive(
     await extract(zipPath, { dir: projectPath });
 
     await assertNonEmptyDirectory(projectPath);
-    console.log('Extraction completed');
 
-    await flattenSingleRootFolder(projectPath);
+    await flattenSingleRootFolder(projectPath, input.deploymentId);
     await assertNonEmptyDirectory(projectPath);
 
-    await fs.unlink(zipPath);
-    console.log('ZIP deleted');
+    const sanitization = await sanitizeProjectTree(projectPath);
+    deploymentLog.write({
+      deploymentId: input.deploymentId,
+      source: 'UPLOAD',
+      level: 'INFO',
+      message: `Sanitized extracted project: excluded ${sanitization.excludedFileCount.toLocaleString('en-US')} generated/development files, kept ${sanitization.includedFileCount.toLocaleString('en-US')} (${formatByteSize(sanitization.includedBytes)}).`,
+    });
 
-    return { projectPath };
+    await fs.unlink(zipPath);
+    deploymentLog.write({
+      deploymentId: input.deploymentId,
+      source: 'UPLOAD',
+      level: 'SUCCESS',
+      message: 'Archive extracted successfully.',
+    });
+
+    return { projectPath, sanitization };
   } catch (error) {
-    console.error('Extraction failed', error);
-    await cleanupPartialExtraction(projectPath);
+    const message =
+      error instanceof Error ? error.message : 'Failed to extract uploaded ZIP.';
+    deploymentLog.write({
+      deploymentId: input.deploymentId,
+      source: 'UPLOAD',
+      level: 'ERROR',
+      message: `Archive extraction failed: ${message}`,
+    });
+    await cleanupPartialExtraction(projectPath, input.deploymentId);
 
     if (error instanceof ExtractorServiceError) {
       throw error;
     }
-
-    const message =
-      error instanceof Error ? error.message : 'Failed to extract uploaded ZIP.';
 
     throw new ExtractorServiceError(message, 400);
   }
@@ -85,7 +114,10 @@ export async function extractProjectArchive(
  * move its children up into project/ so later milestones always inspect a
  * stable project root.
  */
-async function flattenSingleRootFolder(projectPath: string): Promise<void> {
+async function flattenSingleRootFolder(
+  projectPath: string,
+  deploymentId: string,
+): Promise<void> {
   const entries = await fs.readdir(projectPath, { withFileTypes: true });
   const meaningful = entries.filter((entry) => !isIgnorableArchiveNoise(entry.name));
 
@@ -125,7 +157,12 @@ async function flattenSingleRootFolder(projectPath: string): Promise<void> {
     }
   }
 
-  console.log(`Flattened root folder "${meaningful[0].name}"`);
+  deploymentLog.write({
+    deploymentId,
+    source: 'UPLOAD',
+    level: 'INFO',
+    message: `Flattened archive root folder "${meaningful[0].name}".`,
+  });
 }
 
 async function assertNonEmptyDirectory(directory: string): Promise<void> {
@@ -141,11 +178,26 @@ function isIgnorableArchiveNoise(name: string): boolean {
   return name === '__MACOSX' || name === '.DS_Store' || name === 'Thumbs.db';
 }
 
-async function cleanupPartialExtraction(projectPath: string): Promise<void> {
+async function cleanupPartialExtraction(
+  projectPath: string,
+  deploymentId: string,
+): Promise<void> {
   try {
     await fs.rm(projectPath, { recursive: true, force: true });
-    console.log(`Cleaned partial extraction at ${projectPath}`);
+    deploymentLog.write({
+      deploymentId,
+      source: 'UPLOAD',
+      level: 'WARNING',
+      message: `Cleaned partial extraction at ${projectPath}.`,
+    });
   } catch (error) {
-    console.error(`Failed to clean partial extraction at ${projectPath}`, error);
+    deploymentLog.write({
+      deploymentId,
+      source: 'UPLOAD',
+      level: 'ERROR',
+      message: `Failed to clean partial extraction at ${projectPath}: ${
+        error instanceof Error ? error.message : 'Unknown cleanup error.'
+      }`,
+    });
   }
 }

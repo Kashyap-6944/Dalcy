@@ -33,7 +33,6 @@ export class PortAllocatorService {
       }
 
       this.reserved.add(port);
-      console.log(`Allocated Port ${port}`);
       return port;
     }
 
@@ -48,7 +47,14 @@ export class PortAllocatorService {
    */
   release(port: number): void {
     this.reserved.delete(port);
-    console.log(`Released Port ${port}`);
+  }
+
+  /**
+   * Marks a port as in use without probing, e.g. when adopting a container
+   * that survived a backend restart.
+   */
+  reserve(port: number): void {
+    this.reserved.add(port);
   }
 
   /** Whether this process currently holds `port`. */
