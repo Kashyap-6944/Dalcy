@@ -49,6 +49,14 @@ export class PortAllocatorService {
     this.reserved.delete(port);
   }
 
+  /**
+   * Marks a port as in use without probing, e.g. when adopting a container
+   * that survived a backend restart.
+   */
+  reserve(port: number): void {
+    this.reserved.add(port);
+  }
+
   /** Whether this process currently holds `port`. */
   isReserved(port: number): boolean {
     return this.reserved.has(port);

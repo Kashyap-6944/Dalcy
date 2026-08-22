@@ -6,10 +6,16 @@
  */
 import type { Response } from 'express';
 import type { UploadRequest } from '../middleware/upload.middleware';
+import {
+  assertValidApplicationName,
+  ApplicationNameValidationError,
+} from '../services/application-name.service';
 import { deploymentActivity } from '../services/deployment-activity.service';
 import { deploymentLog } from '../services/deployment-log.service';
 import { deploymentRegistry } from '../services/deployment-registry.service';
+import { projectRegistry } from '../services/project-registry.service';
 import { ExtractorServiceError } from '../services/extractor.service';
+import { readPublishMetadata } from '../services/publy-config.service';
 import { storeUploadedProject, UploadServiceError } from '../services/upload.service';
 
 /**
@@ -39,7 +45,18 @@ export async function uploadProject(req: UploadRequest, res: Response): Promise<
       return;
     }
 
-    deploymentRegistry.create({ deploymentId, status: 'UPLOADED' });
+    const requestedName = readRequestedApplicationName(req);
+
+    if (requestedName) {
+      // Fail fast before any extraction work when the override is invalid.
+      assertValidApplicationName(requestedName);
+    }
+
+    deploymentRegistry.create({
+      deploymentId,
+      applicationName: requestedName ?? null,
+      status: 'UPLOADED',
+    });
     registeredDeploymentId = deploymentId;
     deploymentLog.write({
       deploymentId,
@@ -58,19 +75,46 @@ export async function uploadProject(req: UploadRequest, res: Response): Promise<
       },
     });
 
-    const result = await storeUploadedProject({ deploymentId, file });
+    const result = await storeUploadedProject({
+      deploymentId,
+      file,
+      requestedName,
+    });
     deploymentLog.write({
       deploymentId,
       source: 'UPLOAD',
       level: 'SUCCESS',
       message: 'Project upload processed successfully.',
     });
+    // Project-centric linkage: same application name → same project, next
+    // deployment number. First publish creates the project with Deployment #1.
+    const project = projectRegistry.ensureProject(result.applicationName);
+    const publishMeta = await readPublishMetadata(
+      deploymentId,
+      result.projectPath,
+    );
+    if (publishMeta) {
+      projectRegistry.updateMetadata(project.projectId, publishMeta);
+    }
+    const deploymentNumber = projectRegistry.nextDeploymentNumber(
+      project.projectId,
+    );
+    deploymentLog.write({
+      deploymentId,
+      source: 'UPLOAD',
+      level: 'INFO',
+      message: `Deployment #${deploymentNumber} of project "${project.name}".`,
+    });
+
     deploymentActivity.record({
       deploymentId,
       stage: 'UPLOAD_COMPLETED',
       level: 'SUCCESS',
       message: 'Project uploaded and extracted',
       metadata: {
+        applicationName: result.applicationName,
+        projectId: project.projectId,
+        deploymentNumber,
         framework: result.analysis.framework,
         runtime: result.analysis.runtime,
       },
@@ -78,6 +122,9 @@ export async function uploadProject(req: UploadRequest, res: Response): Promise<
 
     deploymentRegistry.update(deploymentId, {
       status: 'ANALYZED',
+      applicationName: result.applicationName,
+      projectId: project.projectId,
+      deploymentNumber,
       framework: result.analysis.framework,
       runtime: result.analysis.runtime,
     });
@@ -91,6 +138,9 @@ export async function uploadProject(req: UploadRequest, res: Response): Promise<
     res.status(201).json({
       success: true,
       deploymentId: result.deploymentId,
+      applicationName: result.applicationName,
+      projectId: project.projectId,
+      deploymentNumber,
       message: 'Project uploaded and extracted successfully.',
       analysis: result.analysis,
       plan: result.plan,
@@ -121,6 +171,16 @@ export async function uploadProject(req: UploadRequest, res: Response): Promise<
       });
     }
 
+    if (error instanceof ApplicationNameValidationError) {
+      res.status(error.statusCode).json({
+        success: false,
+        error: error.message,
+        code: error.code,
+        details: error.details,
+      });
+      return;
+    }
+
     if (error instanceof UploadServiceError || error instanceof ExtractorServiceError) {
       res.status(error.statusCode).json({
         success: false,
@@ -134,4 +194,17 @@ export async function uploadProject(req: UploadRequest, res: Response): Promise<
       error: 'Failed to store uploaded project.',
     });
   }
+}
+
+/** Reads the multipart "applicationName" text field, when provided. */
+function readRequestedApplicationName(req: UploadRequest): string | undefined {
+  const body = req.body as Record<string, unknown> | undefined;
+  const raw = body?.applicationName;
+
+  if (typeof raw !== 'string') {
+    return undefined;
+  }
+
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
 }

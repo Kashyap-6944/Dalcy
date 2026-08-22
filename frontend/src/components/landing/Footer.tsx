@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { waitlistFormHref } from "@/lib/waitlist";
 
 export function Footer() {
   return (
@@ -24,11 +25,16 @@ export function Footer() {
         </p>
 
         <div className="flex items-center gap-6 text-sm text-zinc-500">
-          <Link href="/cli" className="transition-colors hover:text-zinc-300">
-            CLI
-          </Link>
-          <Link href="/publish" className="transition-colors hover:text-zinc-300">
-            Publish
+          <a
+            href={waitlistFormHref()}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="transition-colors hover:text-zinc-300"
+          >
+            Early access
+          </a>
+          <Link href="/" className="transition-colors hover:text-zinc-300">
+            Demo
           </Link>
           <a href="#faq" className="transition-colors hover:text-zinc-300">
             FAQ

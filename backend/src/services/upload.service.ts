@@ -8,15 +8,21 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { env } from '../config/env';
+import {
+  resolveApplicationName,
+  ApplicationNameValidationError,
+} from './application-name.service';
 import { deploymentLog } from './deployment-log.service';
 import {
   extractProjectArchive,
   ExtractorServiceError,
 } from './extractor.service';
+import type { SanitizationResult } from './packaging-exclusions.service';
 import {
   projectAnalyzer,
   type ProjectAnalysis,
 } from './project-analyzer.service';
+import { readProjectEnvironment } from './publy-config.service';
 import {
   runtimePlanner,
   type RuntimePlan,
@@ -25,12 +31,18 @@ import {
 /** In-memory deployment record for this milestone (no database). */
 export type DeploymentRecord = {
   deploymentId: string;
+  /** Human-readable application name resolved for this deployment. */
+  applicationName: string;
   /** Absolute path to the extracted project root. */
   projectPath: string;
   /** Read-only analyzer metadata for later build/run milestones. */
   analysis: ProjectAnalysis;
   /** Deployment decisions derived from analysis (null if unknown). */
   plan: RuntimePlan | null;
+  /** User-defined runtime environment from publy.json "env". */
+  environment: Record<string, string>;
+  /** Artifact exclusion applied after ZIP extraction. */
+  contextSanitization: SanitizationResult;
   originalName: string;
   sizeBytes: number;
   uploadedAt: string;
@@ -42,10 +54,13 @@ const deployments = new Map<string, DeploymentRecord>();
 export type StoreUploadInput = {
   deploymentId: string;
   file: Express.Multer.File;
+  /** Explicit application name from the request (already client-prioritized). */
+  requestedName?: string;
 };
 
 export type StoreUploadResult = {
   deploymentId: string;
+  applicationName: string;
   projectPath: string;
   analysis: ProjectAnalysis;
   plan: RuntimePlan | null;
@@ -55,7 +70,7 @@ export type StoreUploadResult = {
  * Finalizes a Multer-staged upload: validate ZIP → extract → analyze → plan → record.
  */
 export async function storeUploadedProject(input: StoreUploadInput): Promise<StoreUploadResult> {
-  const { deploymentId, file } = input;
+  const { deploymentId, file, requestedName } = input;
 
   const deploymentDir = path.join(env.uploadsDir, deploymentId);
   const zipPath = path.join(deploymentDir, 'project.zip');
@@ -79,20 +94,37 @@ export async function storeUploadedProject(input: StoreUploadInput): Promise<Sto
   });
 
   try {
-    const { projectPath } = await extractProjectArchive({
+    const { projectPath, sanitization } = await extractProjectArchive({
       deploymentId,
       zipPath: resolvedZipPath,
       deploymentDir: resolvedDeploymentDir,
     });
+
+    const resolvedName = await resolveApplicationName({
+      deploymentId,
+      requestedName,
+      projectPath,
+    });
+    deploymentLog.write({
+      deploymentId,
+      source: 'UPLOAD',
+      level: 'INFO',
+      message: `Application name resolved to "${resolvedName.name}" (${resolvedName.source}).`,
+    });
+
+    const environment = await readProjectEnvironment(deploymentId, projectPath);
 
     const analysis = await projectAnalyzer.analyze(projectPath, deploymentId);
     const plan = runtimePlanner.plan(analysis, deploymentId);
 
     const record: DeploymentRecord = {
       deploymentId,
+      applicationName: resolvedName.name,
       projectPath,
       analysis,
       plan,
+      environment,
+      contextSanitization: sanitization,
       originalName: file.originalname,
       sizeBytes: file.size,
       uploadedAt: new Date().toISOString(),
@@ -100,7 +132,13 @@ export async function storeUploadedProject(input: StoreUploadInput): Promise<Sto
 
     deployments.set(deploymentId, record);
 
-    return { deploymentId, projectPath, analysis, plan };
+    return {
+      deploymentId,
+      applicationName: resolvedName.name,
+      projectPath,
+      analysis,
+      plan,
+    };
   } catch (error) {
     await safeCleanupDeployment(resolvedDeploymentDir, resolvedZipPath);
 
@@ -108,7 +146,10 @@ export async function storeUploadedProject(input: StoreUploadInput): Promise<Sto
       throw error;
     }
 
-    if (error instanceof UploadServiceError) {
+    if (
+      error instanceof UploadServiceError ||
+      error instanceof ApplicationNameValidationError
+    ) {
       throw error;
     }
 

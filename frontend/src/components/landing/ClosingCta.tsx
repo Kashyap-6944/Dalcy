@@ -1,12 +1,11 @@
 "use client";
 
 import { motion } from "framer-motion";
-import { ArrowRight } from "lucide-react";
-import { Button } from "@/components/ui/Button";
+import { WaitlistCta } from "@/components/landing/WaitlistCta";
 
 export function ClosingCta() {
   return (
-    <section className="relative py-28 md:py-40">
+    <section id="waitlist" className="relative py-28 md:py-40">
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_50%_40%_at_50%_50%,rgba(91,141,239,0.12),transparent)]" />
 
       <div className="relative mx-auto max-w-3xl px-6 text-center">
@@ -39,10 +38,7 @@ export function ClosingCta() {
           transition={{ delay: 0.2, duration: 0.55 }}
           className="mt-10"
         >
-          <Button href="/publish" size="lg">
-            Publish your first app
-            <ArrowRight className="h-4 w-4" />
-          </Button>
+          <WaitlistCta />
         </motion.div>
       </div>
     </section>

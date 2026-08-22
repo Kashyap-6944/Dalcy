@@ -25,6 +25,8 @@ export type DockerRunContainerInput = {
   hostPort: number;
   containerPort: number;
   environment?: Record<string, string>;
+  /** Container labels, used to rediscover Publy containers after restarts. */
+  labels?: Record<string, string>;
 };
 
 export type DockerContainerInspection = {
@@ -35,6 +37,10 @@ export type DockerContainerInspection = {
   startedAt: string;
   exitCode: number;
   error: string;
+  imageName: string;
+  labels: Record<string, string>;
+  /** First published host port, when the container maps one. */
+  hostPort: number | null;
 };
 
 /**
@@ -66,8 +72,35 @@ export class DockerClientService {
       args.push('-e', `${key}=${value}`);
     }
 
+    for (const [key, value] of Object.entries(input.labels ?? {})) {
+      args.push('--label', `${key}=${value}`);
+    }
+
     args.push(input.imageName);
     return this.spawnDocker(args);
+  }
+
+  /**
+   * Lists container names (any state) whose name contains `nameFilter`.
+   */
+  async listContainerNames(nameFilter: string): Promise<string[]> {
+    const result = await this.spawnDocker([
+      'ps',
+      '-a',
+      '--filter',
+      `name=${nameFilter}`,
+      '--format',
+      '{{.Names}}',
+    ]);
+
+    if (result.exitCode !== 0) {
+      return [];
+    }
+
+    return result.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
   }
 
   async inspectContainer(containerNameOrId: string): Promise<DockerContainerInspection | null> {
@@ -88,6 +121,16 @@ export class DockerClientService {
           ExitCode: number;
           Error: string;
         };
+        Config?: {
+          Image?: string;
+          Labels?: Record<string, string> | null;
+        };
+        HostConfig?: {
+          PortBindings?: Record<
+            string,
+            Array<{ HostIp?: string; HostPort?: string }> | null
+          > | null;
+        };
       }>;
       const inspection = inspections[0];
 
@@ -103,6 +146,9 @@ export class DockerClientService {
         startedAt: inspection.State.StartedAt,
         exitCode: inspection.State.ExitCode,
         error: inspection.State.Error,
+        imageName: inspection.Config?.Image ?? '',
+        labels: inspection.Config?.Labels ?? {},
+        hostPort: extractHostPort(inspection.HostConfig?.PortBindings),
       };
     } catch {
       return null;
@@ -193,6 +239,25 @@ export class DockerClientService {
 }
 
 export const dockerClient = new DockerClientService();
+
+function extractHostPort(
+  portBindings:
+    | Record<string, Array<{ HostIp?: string; HostPort?: string }> | null>
+    | null
+    | undefined,
+): number | null {
+  for (const bindings of Object.values(portBindings ?? {})) {
+    for (const binding of bindings ?? []) {
+      const port = Number.parseInt(binding.HostPort ?? '', 10);
+
+      if (Number.isInteger(port) && port > 0) {
+        return port;
+      }
+    }
+  }
+
+  return null;
+}
 
 function appendLogLines(
   logs: string[],

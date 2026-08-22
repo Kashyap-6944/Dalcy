@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { deploymentLog } from './deployment-log.service';
+import { describeMissingBinaryFailure } from './node-package-manager.service';
 
 export type DockerBuildInput = {
   deploymentId: string;
@@ -16,6 +17,10 @@ export type DockerBuildInput = {
   projectPath: string;
   /** Absolute path to generated/{deploymentId}/Dockerfile */
   dockerfilePath: string;
+  packageManager?: string;
+  packageManagerVersion?: string | null;
+  packageManagerProvisioning?: string;
+  provisionCommands?: string[];
 };
 
 export type DockerBuildSuccess = {
@@ -87,9 +92,10 @@ export class DockerBuilderService {
     const buildDurationMs = Date.now() - startedAt;
 
     if (buildResult.exitCode !== 0) {
-      const error =
+      const rawError =
         extractLastError(logs) ||
         `Docker build failed with exit code ${buildResult.exitCode}.`;
+      const error = diagnosePackageManagerBuildFailure(rawError, input);
 
       deploymentLog.write({
         deploymentId,
@@ -241,6 +247,33 @@ function extractLastError(logs: string[]): string | undefined {
     }
   }
   return undefined;
+}
+
+function diagnosePackageManagerBuildFailure(
+  dockerError: string,
+  input: DockerBuildInput,
+): string {
+  const binary = missingPackageManagerBinary(dockerError);
+  if (!binary) {
+    return dockerError;
+  }
+
+  return describeMissingBinaryFailure({
+    packageManager: input.packageManager ?? binary,
+    packageManagerVersion: input.packageManagerVersion ?? null,
+    packageManagerProvisioning: input.packageManagerProvisioning ?? 'none',
+    provisionCommands: input.provisionCommands ?? [],
+    dockerError,
+  });
+}
+
+function missingPackageManagerBinary(error: string): 'pnpm' | 'yarn' | 'bun' | null {
+  const fromShell = error.match(/\/bin\/sh:\s+(\S+):\s+not found/i);
+  const candidate = fromShell?.[1] ?? error.match(/\b(pnpm|yarn|bun):\s+not found/i)?.[1];
+  if (candidate === 'pnpm' || candidate === 'yarn' || candidate === 'bun') {
+    return candidate;
+  }
+  return null;
 }
 
 async function assertPathExists(target: string, label: string): Promise<void> {

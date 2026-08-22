@@ -2,44 +2,54 @@
 
 import {
   useMutation,
-  useQuery,
   useQueryClient,
   type QueryClient,
 } from "@tanstack/react-query";
 import {
   deleteDeployment,
-  getDeployments,
   restartDeployment,
   stopDeployment,
 } from "@/api/deploymentApi";
 import { deploymentActivityKey } from "@/hooks/useDeploymentActivity";
 import { deploymentLogsKey } from "@/hooks/useDeploymentLogs";
-import type { Deployment, DeploymentStatus } from "@/types/deployment";
+import { projectKeys } from "@/hooks/useProjects";
+import type {
+  Deployment,
+  DeploymentDetail,
+  DeploymentStatus,
+} from "@/types/deployment";
+import type { ProjectDeploymentsResponse } from "@/types/project";
 
 export const deploymentKeys = {
-  all: ["deployments"] as const,
-  detail: (deploymentId: string) =>
-    ["deployments", deploymentId] as const,
+  detail: (deploymentId: string) => ["deployments", deploymentId] as const,
 };
 
-export function useDeployments() {
-  return useQuery({
-    queryKey: deploymentKeys.all,
-    queryFn: getDeployments,
-    refetchInterval: 5_000,
-    staleTime: 4_000,
-  });
-}
+/** Matches every cached project deployment-history query. */
+const historyFilter = {
+  predicate: (query: { queryKey: readonly unknown[] }) =>
+    query.queryKey[0] === "projects" &&
+    query.queryKey.length === 3 &&
+    query.queryKey[2] === "deployments",
+};
 
-type MutationContext = { previous?: Deployment[] };
+function patchHistoryCaches(
+  queryClient: QueryClient,
+  patch: (deployments: Deployment[]) => Deployment[],
+) {
+  queryClient.setQueriesData<ProjectDeploymentsResponse>(
+    historyFilter,
+    (current) =>
+      current ? { ...current, deployments: patch(current.deployments) } : current,
+  );
+}
 
 function optimisticallySetStatus(
   queryClient: QueryClient,
   deploymentId: string,
   status: DeploymentStatus,
 ) {
-  queryClient.setQueryData<Deployment[]>(deploymentKeys.all, (current) =>
-    current?.map((deployment) =>
+  patchHistoryCaches(queryClient, (deployments) =>
+    deployments.map((deployment) =>
       deployment.deploymentId === deploymentId
         ? { ...deployment, status }
         : deployment,
@@ -53,34 +63,28 @@ function useLifecycleMutation(
 ) {
   const queryClient = useQueryClient();
 
-  return useMutation<Deployment, Error, string, MutationContext>({
+  return useMutation<Deployment, Error, string>({
     mutationFn,
     onMutate: async (deploymentId) => {
-      await queryClient.cancelQueries({ queryKey: deploymentKeys.all });
-      const previous = queryClient.getQueryData<Deployment[]>(
-        deploymentKeys.all,
-      );
+      await queryClient.cancelQueries({ queryKey: projectKeys.all });
       optimisticallySetStatus(queryClient, deploymentId, optimisticStatus);
-      return { previous };
-    },
-    onError: (_error, _deploymentId, context) => {
-      if (context?.previous) {
-        queryClient.setQueryData(deploymentKeys.all, context.previous);
-      }
     },
     onSuccess: (deployment) => {
-      queryClient.setQueryData<Deployment[]>(deploymentKeys.all, (current) =>
-        current?.map((item) =>
+      patchHistoryCaches(queryClient, (deployments) =>
+        deployments.map((item) =>
           item.deploymentId === deployment.deploymentId ? deployment : item,
         ),
       );
-      queryClient.setQueryData(
+      queryClient.setQueryData<DeploymentDetail>(
         deploymentKeys.detail(deployment.deploymentId),
-        deployment,
+        (current) =>
+          current
+            ? { ...current, deployment }
+            : { deployment, runtime: null },
       );
     },
     onSettled: () =>
-      queryClient.invalidateQueries({ queryKey: deploymentKeys.all }),
+      queryClient.invalidateQueries({ queryKey: projectKeys.all }),
   });
 }
 
@@ -95,24 +99,15 @@ export function useRestartDeployment() {
 export function useDeleteDeployment() {
   const queryClient = useQueryClient();
 
-  return useMutation<unknown, Error, string, MutationContext>({
+  return useMutation<unknown, Error, string>({
     mutationFn: deleteDeployment,
     onMutate: async (deploymentId) => {
-      await queryClient.cancelQueries({ queryKey: deploymentKeys.all });
-      const previous = queryClient.getQueryData<Deployment[]>(
-        deploymentKeys.all,
-      );
-      queryClient.setQueryData<Deployment[]>(deploymentKeys.all, (current) =>
-        current?.filter(
+      await queryClient.cancelQueries({ queryKey: projectKeys.all });
+      patchHistoryCaches(queryClient, (deployments) =>
+        deployments.filter(
           (deployment) => deployment.deploymentId !== deploymentId,
         ),
       );
-      return { previous };
-    },
-    onError: (_error, _deploymentId, context) => {
-      if (context?.previous) {
-        queryClient.setQueryData(deploymentKeys.all, context.previous);
-      }
     },
     onSuccess: (_data, deploymentId) => {
       queryClient.removeQueries({
@@ -126,6 +121,6 @@ export function useDeleteDeployment() {
       });
     },
     onSettled: () =>
-      queryClient.invalidateQueries({ queryKey: deploymentKeys.all }),
+      queryClient.invalidateQueries({ queryKey: projectKeys.all }),
   });
 }

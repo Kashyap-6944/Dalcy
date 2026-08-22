@@ -6,11 +6,14 @@
  * and future workers can import the same app instance.
  */
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
+import appProxyRouter from './routes/app-proxy.route';
 import deploymentActivityRouter from './routes/deployment-activity.route';
 import deploymentLogRouter from './routes/deployment-log.route';
 import deployRouter from './routes/deploy.route';
 import deploymentsRouter from './routes/deployments.route';
 import healthRouter from './routes/health.route';
+import projectRouter from './routes/project.route';
+import shareRouter from './routes/share.route';
 import uploadRouter from './routes/upload.route';
 import { deploymentLog } from './services/deployment-log.service';
 
@@ -26,14 +29,22 @@ import { deploymentLog } from './services/deployment-log.service';
 export function createApp(): Express {
   const app = express();
 
+  // Application edge must stream raw bodies — mount before express.json().
+  // `/proxy/:project` and `/proxy/:project/*` both hit the same streaming proxy.
+  app.use('/proxy/:project', appProxyRouter);
+
   app.use(express.json());
 
   app.use('/health', healthRouter);
   app.use('/upload', uploadRouter);
   app.use(deploymentActivityRouter);
   app.use(deploymentLogRouter);
+  app.use(projectRouter);
+  app.use(shareRouter);
   app.use('/api/v1', deploymentActivityRouter);
   app.use('/api/v1', deploymentLogRouter);
+  app.use('/api/v1', projectRouter);
+  app.use('/api/v1', shareRouter);
   app.use('/deploy', deployRouter);
   app.use('/deployments', deploymentsRouter);
 

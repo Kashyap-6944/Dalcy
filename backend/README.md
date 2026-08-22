@@ -28,9 +28,12 @@ backend/
 │   │   ├── runtime-planner.service.ts     # Deployment plan from analysis
 │   │   ├── dockerfile-generator.service.ts # Handlebars Dockerfile render
 │   │   ├── docker-builder.service.ts      # Docker CLI image build (spawn)
+│   │   ├── docker-client.service.ts       # Central Docker CLI abstraction
 │   │   ├── port-allocator.service.ts      # Host ports 3100–3999
 │   │   ├── container-runner.service.ts    # Docker CLI container run
-│   │   └── deployment-orchestrator.service.ts # Deploy pipeline coordinator
+│   │   ├── deployment-orchestrator.service.ts # Deploy pipeline coordinator
+│   │   ├── deployment-registry.service.ts # In-memory lifecycle metadata
+│   │   └── deployment-management.service.ts # Stop/restart/delete actions
 │   ├── middleware/
 │   │   └── upload.middleware.ts    # Multer ZIP ingest (250MB)
 │   └── utils/                      # Shared helpers (future)
@@ -119,13 +122,27 @@ curl -X POST http://localhost:4000/deploy/{deploymentId}
 Runs analyze → plan → Dockerfile → image build → container run via the orchestrator.
 Requires Docker CLI on the host.
 
-### Run a built image
+### Deploy through the runtime endpoint
 
 ```bash
 curl -X POST http://localhost:4000/deploy/{deploymentId}/run
 ```
 
-Allocates a free host port (3100–3999) and starts `publy-{deploymentId}`.
+This route also delegates to `DeploymentOrchestratorService`, which runs the
+complete pipeline and allocates a free host port in the 3100–3999 range.
+
+### Manage deployments
+
+```bash
+curl http://localhost:4000/deployments
+curl http://localhost:4000/deploy/{deploymentId}
+curl -X POST http://localhost:4000/deploy/{deploymentId}/stop
+curl -X POST http://localhost:4000/deploy/{deploymentId}/restart
+curl -X DELETE http://localhost:4000/deploy/{deploymentId}
+```
+
+The registry is in memory for this milestone, so records reset when the API
+process restarts.
 
 ## Available Scripts
 

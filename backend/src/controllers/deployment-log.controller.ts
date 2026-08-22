@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { deploymentLog } from '../services/deployment-log.service';
+import { deploymentRegistry } from '../services/deployment-registry.service';
 
 export function listDeploymentLogs(req: Request, res: Response): void {
   const rawDeploymentId = req.params.deploymentId;
@@ -15,5 +16,16 @@ export function listDeploymentLogs(req: Request, res: Response): void {
     return;
   }
 
-  res.status(200).json(deploymentLog.list(deploymentId));
+  // The response stays a bare array for backward compatibility; the name is
+  // added per entry as an additive field.
+  const applicationName =
+    deploymentRegistry.get(deploymentId)?.applicationName ?? null;
+
+  res
+    .status(200)
+    .json(
+      deploymentLog
+        .list(deploymentId)
+        .map((entry) => ({ ...entry, applicationName })),
+    );
 }

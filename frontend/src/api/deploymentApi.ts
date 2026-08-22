@@ -2,6 +2,7 @@ import axios from "axios";
 import type {
   Deployment,
   DeploymentDeleteResponse,
+  DeploymentDetail,
   DeploymentListResponse,
   DeploymentResponse,
 } from "@/types/deployment";
@@ -19,13 +20,25 @@ export async function getDeployments(): Promise<Deployment[]> {
   return data.deployments;
 }
 
-export async function getDeployment(
+export async function getDeploymentDetail(
   deploymentId: string,
-): Promise<Deployment> {
+): Promise<DeploymentDetail> {
   const { data } = await deploymentClient.get<DeploymentResponse>(
     `/deploy/${encodeURIComponent(deploymentId)}`,
   );
-  return data.deployment;
+  return { deployment: data.deployment, runtime: data.runtime ?? null };
+}
+
+/**
+ * Kick off the existing deployment orchestrator for an uploaded project.
+ * Same endpoint the CLI calls after POST /upload — fire-and-poll recommended.
+ */
+export async function startDeployment(deploymentId: string): Promise<void> {
+  await deploymentClient.post(
+    `/deploy/${encodeURIComponent(deploymentId)}/run`,
+    undefined,
+    { timeout: 0 },
+  );
 }
 
 export async function stopDeployment(

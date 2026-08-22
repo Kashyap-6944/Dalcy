@@ -1,0 +1,11 @@
+{
+  "name": "publy-dashboard",
+  "publish": {
+    "title": "Publy Dashboard",
+    "description": "Publish software as easily as sharing a Google Doc.",
+    "author": "Publy"
+  },
+  "env": {
+    "PUBLY_API_ORIGIN": "http://host.docker.internal:4000"
+  }
+}

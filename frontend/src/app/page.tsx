@@ -1,35 +1,62 @@
-import { Navbar } from "@/components/Navbar";
-import { Hero } from "@/components/landing/Hero";
-import { Bottleneck } from "@/components/landing/Bottleneck";
-import { Collapse } from "@/components/landing/Collapse";
-import { PainList } from "@/components/landing/PainList";
-import { Comparison } from "@/components/landing/Comparison";
-import { UseCases } from "@/components/landing/UseCases";
-import { AutoHandling } from "@/components/landing/AutoHandling";
-import { CinematicCli } from "@/components/landing/CinematicCli";
-import { AiBuilders } from "@/components/landing/AiBuilders";
-import { Faq } from "@/components/landing/Faq";
-import { ClosingCta } from "@/components/landing/ClosingCta";
-import { Footer } from "@/components/landing/Footer";
+"use client";
 
-export default function HomePage() {
+import { AnimatePresence, motion } from "framer-motion";
+import { DeploymentFailure } from "@/components/magic-upload/DeploymentFailure";
+import { MagicUploadShell } from "@/components/magic-upload/MagicUploadShell";
+import { UploadDropzone } from "@/components/magic-upload/UploadDropzone";
+import { PublishingExperience } from "@/components/publishing/PublishingExperience";
+import { useMagicDeploy } from "@/hooks/useMagicDeploy";
+
+/**
+ * Magic Upload — Publy's flagship homepage.
+ * ZIP drop → full-screen Publishing Experience → /deploy/[id] for live stages.
+ */
+export default function MagicUploadHomePage() {
+  const { phase, fileName, error, publish, reset } = useMagicDeploy();
+
   return (
-    <div className="relative min-h-screen">
-      <Navbar />
-      <main>
-        <Hero />
-        <Bottleneck />
-        <Collapse />
-        <PainList />
-        <Comparison />
-        <UseCases />
-        <AutoHandling />
-        <CinematicCli />
-        <AiBuilders />
-        <Faq />
-        <ClosingCta />
-      </main>
-      <Footer />
-    </div>
+    <AnimatePresence mode="wait">
+      {phase === "idle" && (
+        <motion.div
+          key="idle"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0, y: -10 }}
+          transition={{ duration: 0.35 }}
+        >
+          <MagicUploadShell>
+            <UploadDropzone onFile={(file) => void publish(file)} />
+          </MagicUploadShell>
+        </motion.div>
+      )}
+
+      {(phase === "uploading" || phase === "deploying") && (
+        <motion.div
+          key="publishing"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0, filter: "blur(4px)" }}
+          transition={{ duration: 0.4 }}
+        >
+          <PublishingExperience
+            fileName={fileName}
+            phase={phase === "uploading" ? "uploading" : "deploying"}
+          />
+        </motion.div>
+      )}
+
+      {phase === "failed" && (
+        <motion.div
+          key="failed"
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.35 }}
+        >
+          <MagicUploadShell>
+            <DeploymentFailure reason={error} onRetry={reset} />
+          </MagicUploadShell>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

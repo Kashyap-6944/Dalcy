@@ -12,10 +12,12 @@ import path from 'node:path';
 import { containerRunner } from './container-runner.service';
 import { deploymentActivity } from './deployment-activity.service';
 import { deploymentLog } from './deployment-log.service';
+import { prepareDeploymentBuildContext } from './docker-context.service';
 import { dockerBuilder } from './docker-builder.service';
 import { dockerfileGenerator } from './dockerfile-generator.service';
 import { deploymentRegistry } from './deployment-registry.service';
 import { projectAnalyzer, type ProjectAnalysis } from './project-analyzer.service';
+import { projectRegistry } from './project-registry.service';
 import { runtimePlanner, type RuntimePlan } from './runtime-planner.service';
 import { getDeployment } from './upload.service';
 
@@ -161,7 +163,7 @@ export class DeploymentOrchestratorService {
         return fail(
           id,
           'runtime-plan',
-          'Unable to produce a runtime plan for this project (unsupported/unknown framework).',
+          runtimePlanner.describeFailure(analysis),
           logs,
           startedAt,
         );
@@ -178,6 +180,9 @@ export class DeploymentOrchestratorService {
         metadata: {
           baseImage: runtimePlan.baseImage,
           containerPort: runtimePlan.exposedPort,
+          packageManager: runtimePlan.packageManager,
+          packageManagerVersion: runtimePlan.packageManagerVersion,
+          packageManagerProvisioning: runtimePlan.packageManagerProvisioning,
         },
       });
 
@@ -217,12 +222,32 @@ export class DeploymentOrchestratorService {
       deploymentRegistry.update(id, {
         status: 'BUILDING',
       });
+      try {
+        await prepareDeploymentBuildContext({
+          deploymentId: id,
+          projectPath: deployment.projectPath,
+          runtimePlan,
+          priorSanitization: deployment.contextSanitization,
+        });
+      } catch (error) {
+        return fail(
+          id,
+          'docker-build',
+          toErrorMessage(error),
+          logs,
+          startedAt,
+        );
+      }
       const buildResult = await dockerBuilder.build({
         deploymentId: id,
         projectPath: deployment.projectPath,
         dockerfilePath:
           dockerfilePath ||
           path.resolve(process.cwd(), 'generated', id, 'Dockerfile'),
+        packageManager: runtimePlan.packageManager,
+        packageManagerVersion: runtimePlan.packageManagerVersion,
+        packageManagerProvisioning: runtimePlan.packageManagerProvisioning,
+        provisionCommands: runtimePlan.provisionCommands,
       });
 
       if (!buildResult.success) {
@@ -263,10 +288,15 @@ export class DeploymentOrchestratorService {
         level: 'INFO',
         message: 'Container starting',
       });
+      const registryRecord = deploymentRegistry.get(id);
       const runResult = await containerRunner.run({
         deploymentId: id,
         imageName: image.imageName,
         plan: runtimePlan,
+        environment: deployment.environment,
+        applicationName: registryRecord?.applicationName ?? null,
+        projectId: registryRecord?.projectId ?? null,
+        deploymentNumber: registryRecord?.deploymentNumber ?? null,
       });
 
       if (!runResult.success) {
@@ -297,6 +327,15 @@ export class DeploymentOrchestratorService {
         completedAt: new Date().toISOString(),
       });
 
+      // Permanent share stays on the project — point it at this success.
+      // Failed deploys never call this, so the previous live version remains.
+      const projectId = registryRecord?.projectId;
+      if (projectId) {
+        projectRegistry.setLatestSuccessfulDeployment(projectId, id);
+      }
+
+      const shareProject = projectId ? projectRegistry.get(projectId) : undefined;
+
       log('Deployment Complete');
       deploymentActivity.record({
         deploymentId: id,
@@ -306,6 +345,8 @@ export class DeploymentOrchestratorService {
         metadata: {
           durationMs: Date.now() - startedAt,
           url: `http://localhost:${runResult.hostPort}`,
+          shareUrl: shareProject?.shareUrl ?? null,
+          shareSlug: shareProject?.shareSlug ?? null,
         },
       });
 
@@ -381,7 +422,14 @@ function toErrorMessage(error: unknown): string {
 }
 
 function formatFramework(framework: string): string {
-  return framework === 'nextjs'
-    ? 'Next.js'
-    : framework.charAt(0).toUpperCase() + framework.slice(1);
+  switch (framework) {
+    case 'nextjs':
+      return 'Next.js';
+    case 'react-vite':
+      return 'React (Vite)';
+    case 'express-vite':
+      return 'Express + Vite';
+    default:
+      return framework.charAt(0).toUpperCase() + framework.slice(1);
+  }
 }

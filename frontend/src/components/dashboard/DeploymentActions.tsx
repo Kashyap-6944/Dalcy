@@ -9,6 +9,8 @@ import type { Deployment } from "@/types/deployment";
 
 interface DeploymentActionsProps {
   deployment: Deployment;
+  /** Canonical Publy URL (`/p/<slug>`). Prefer over Docker host ports. */
+  publicUrl?: string | null;
   restarting: boolean;
   stopping: boolean;
   deleting: boolean;
@@ -23,6 +25,7 @@ const actionClass =
 
 export function DeploymentActions({
   deployment,
+  publicUrl = null,
   restarting,
   stopping,
   deleting,
@@ -32,9 +35,9 @@ export function DeploymentActions({
   onDelete,
 }: DeploymentActionsProps) {
   const url =
-    deployment.url ??
-    (deployment.hostPort
-      ? `http://localhost:${deployment.hostPort}`
+    publicUrl ??
+    (deployment.applicationName
+      ? `/p/${deployment.applicationName}`
       : undefined);
 
   return (

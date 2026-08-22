@@ -14,9 +14,22 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Publy — Publish Software, Not Infrastructure",
+  metadataBase: new URL(
+    process.env.NEXT_PUBLIC_SITE_URL ??
+      process.env.PUBLIC_APP_BASE_URL ??
+      process.env.PUBLIC_SHARE_BASE_URL ??
+      "http://localhost:3000",
+  ),
+  title: "Publy — Publish your software in seconds",
   description:
-    "AI made building easy. Publy makes publishing just as easy — no Docker, cloud config, DNS, or Kubernetes.",
+    "Drag & drop a ZIP. Publy handles everything else. Publishing software should be as easy as sharing a Google Doc.",
+  openGraph: {
+    siteName: "Publy",
+    type: "website",
+  },
+  twitter: {
+    card: "summary_large_image",
+  },
 };
 
 export default function RootLayout({

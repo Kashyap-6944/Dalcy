@@ -12,6 +12,7 @@ import {
 import { deploymentLog } from '../services/deployment-log.service';
 import { deploymentManagement } from '../services/deployment-management.service';
 import { deploymentRegistry } from '../services/deployment-registry.service';
+import { getDeployment } from '../services/upload.service';
 
 export function listDeployments(_req: Request, res: Response): void {
   res.status(200).json({
@@ -34,9 +35,31 @@ export function getDeploymentRecord(req: Request, res: Response): void {
     return;
   }
 
+  // Additive: runtime configuration snapshot for deployments whose upload
+  // record is still in memory. Older clients simply ignore this field.
+  const uploadRecord = deploymentId ? getDeployment(deploymentId) : undefined;
+  const runtime = uploadRecord?.plan
+    ? {
+        baseImage: uploadRecord.plan.baseImage,
+        installCommand: uploadRecord.plan.installCommand,
+        buildCommand: uploadRecord.plan.buildCommand,
+        startCommand: uploadRecord.plan.startCommand,
+        exposedPort: uploadRecord.plan.exposedPort,
+        healthCheck: uploadRecord.plan.healthCheck,
+        packageManager: uploadRecord.plan.packageManager,
+        packageManagerVersion: uploadRecord.plan.packageManagerVersion,
+        packageManagerProvisioning: uploadRecord.plan.packageManagerProvisioning,
+        environment: {
+          ...uploadRecord.plan.environment,
+          ...uploadRecord.environment,
+        },
+      }
+    : null;
+
   res.status(200).json({
     success: true,
     deployment,
+    runtime,
   });
 }
 

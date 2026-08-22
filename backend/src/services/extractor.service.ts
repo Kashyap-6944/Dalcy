@@ -10,6 +10,11 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import extract from 'extract-zip';
 import { deploymentLog } from './deployment-log.service';
+import {
+  formatByteSize,
+  sanitizeProjectTree,
+  type SanitizationResult,
+} from './packaging-exclusions.service';
 
 export type ExtractArchiveInput = {
   deploymentId: string;
@@ -22,6 +27,8 @@ export type ExtractArchiveInput = {
 export type ExtractArchiveResult = {
   /** Absolute path to uploads/{deploymentId}/project. */
   projectPath: string;
+  /** Artifact exclusion result applied after extraction. */
+  sanitization: SanitizationResult;
 };
 
 /**
@@ -66,6 +73,14 @@ export async function extractProjectArchive(
     await flattenSingleRootFolder(projectPath, input.deploymentId);
     await assertNonEmptyDirectory(projectPath);
 
+    const sanitization = await sanitizeProjectTree(projectPath);
+    deploymentLog.write({
+      deploymentId: input.deploymentId,
+      source: 'UPLOAD',
+      level: 'INFO',
+      message: `Sanitized extracted project: excluded ${sanitization.excludedFileCount.toLocaleString('en-US')} generated/development files, kept ${sanitization.includedFileCount.toLocaleString('en-US')} (${formatByteSize(sanitization.includedBytes)}).`,
+    });
+
     await fs.unlink(zipPath);
     deploymentLog.write({
       deploymentId: input.deploymentId,
@@ -74,7 +89,7 @@ export async function extractProjectArchive(
       message: 'Archive extracted successfully.',
     });
 
-    return { projectPath };
+    return { projectPath, sanitization };
   } catch (error) {
     const message =
       error instanceof Error ? error.message : 'Failed to extract uploaded ZIP.';

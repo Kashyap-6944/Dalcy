@@ -22,6 +22,11 @@ export type DeploymentStatus =
 
 export type DeploymentRegistryRecord = {
   deploymentId: string;
+  /** Owning project. Null only for legacy records without a resolved name. */
+  projectId: string | null;
+  /** Immutable, monotonically increasing number within the project. */
+  deploymentNumber: number | null;
+  applicationName: string | null;
   status: DeploymentStatus;
   framework: ProjectFramework | null;
   runtime: ProjectRuntime | null;
@@ -38,6 +43,9 @@ export type DeploymentRegistryRecord = {
 
 export type CreateDeploymentInput = {
   deploymentId: string;
+  projectId?: string | null;
+  deploymentNumber?: number | null;
+  applicationName?: string | null;
   status?: DeploymentStatus;
 };
 
@@ -67,6 +75,9 @@ export class DeploymentRegistryService {
 
     const record: DeploymentRegistryRecord = {
       deploymentId: input.deploymentId,
+      projectId: input.projectId ?? null,
+      deploymentNumber: input.deploymentNumber ?? null,
+      applicationName: input.applicationName ?? null,
       status: input.status ?? 'UPLOADED',
       framework: null,
       runtime: null,

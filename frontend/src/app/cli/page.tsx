@@ -45,7 +45,7 @@ export default function CliPage() {
         </Link>
         <div className="flex items-center gap-4 text-sm text-zinc-500">
           <Link
-            href="/publish"
+            href="/dashboard"
             className="transition-colors hover:text-zinc-300"
           >
             Dashboard

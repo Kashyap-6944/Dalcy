@@ -48,6 +48,17 @@ export const env = {
 
   /** Maximum accepted upload size in bytes (250MB). */
   maxUploadBytes: 250 * 1024 * 1024,
+
+  /**
+   * Public origin for canonical app URLs served through Publy
+   * (e.g. http://localhost:3000 → http://localhost:3000/p/billing).
+   * Override with PUBLIC_APP_BASE_URL (preferred) or PUBLIC_SHARE_BASE_URL.
+   */
+  publicAppBaseUrl: (
+    process.env.PUBLIC_APP_BASE_URL ??
+    process.env.PUBLIC_SHARE_BASE_URL ??
+    'http://localhost:3000'
+  ).replace(/\/$/, ''),
 } as const;
 
 export type Env = typeof env;

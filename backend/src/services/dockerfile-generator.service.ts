@@ -9,10 +9,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import Handlebars from 'handlebars';
 import { deploymentLog } from './deployment-log.service';
+import {
+  nodeCommandsNeedProvisionedBinary,
+} from './node-package-manager.service';
 import type { RuntimePlan } from './runtime-planner.service';
 
-/** Absolute roots resolved from process cwd (backend package root). */
-const TEMPLATES_DIR = path.resolve(process.cwd(), 'templates', 'docker');
+/** Absolute roots resolved from this file so tests work regardless of cwd. */
+const TEMPLATES_DIR = path.resolve(__dirname, '../../templates', 'docker');
 const GENERATED_ROOT = path.resolve(process.cwd(), 'generated');
 
 /** Maps planner runtime identifiers to Handlebars template filenames. */
@@ -77,21 +80,7 @@ export class DockerfileGeneratorService {
       );
     }
 
-    const templatePath = path.join(TEMPLATES_DIR, templateName);
-    const templateSource = await fs.readFile(templatePath, 'utf8');
-    const template = Handlebars.compile(templateSource, { noEscape: false });
-
-    const cmdParts = splitCommand(plan.startCommand);
-    const contents = template({
-      baseImage: plan.baseImage,
-      workingDirectory: plan.workingDirectory,
-      installCommand: plan.installCommand,
-      buildCommand: plan.buildCommand?.trim() ? plan.buildCommand.trim() : '',
-      startCommand: plan.startCommand,
-      exposedPort: plan.exposedPort,
-      // Triple-stash in the template; pre-serialized JSON array for exec-form CMD.
-      cmdJson: JSON.stringify(cmdParts),
-    }).trimEnd() + '\n';
+    const contents = await this.renderContents(plan);
 
     const outputDir = path.join(GENERATED_ROOT, safeDeploymentId);
     const dockerfilePath = path.join(outputDir, 'Dockerfile');
@@ -112,10 +101,76 @@ export class DockerfileGeneratorService {
       deploymentId: safeDeploymentId,
     };
   }
+
+  /** Render Dockerfile text without writing to disk (tests + generate). */
+  async renderContents(plan: RuntimePlan): Promise<string> {
+    if (!plan.startCommand?.trim()) {
+      throw new DockerfileGeneratorError(
+        'Runtime plan is missing a startCommand; cannot generate CMD.',
+        400,
+      );
+    }
+
+    assertPackageManagerProvisioned(plan);
+
+    const templateName = RUNTIME_TEMPLATES[plan.runtime];
+    if (!templateName) {
+      throw new DockerfileGeneratorError(
+        `Unsupported runtime "${plan.runtime}". No Dockerfile template is registered.`,
+        400,
+      );
+    }
+
+    const templatePath = path.join(TEMPLATES_DIR, templateName);
+    const templateSource = await fs.readFile(templatePath, 'utf8');
+    const template = Handlebars.compile(templateSource, { noEscape: false });
+    const cmdParts = splitCommand(plan.startCommand);
+    const provisionCommands = plan.provisionCommands ?? [];
+
+    return (
+      template({
+        baseImage: plan.baseImage,
+        workingDirectory: plan.workingDirectory,
+        installCommand: plan.installCommand,
+        buildCommand: plan.buildCommand?.trim() ? plan.buildCommand.trim() : '',
+        startCommand: plan.startCommand,
+        exposedPort: plan.exposedPort,
+        provisionCommands,
+        usesCorepack: plan.packageManagerProvisioning === 'corepack',
+        cmdJson: JSON.stringify(cmdParts),
+      }).trimEnd() + '\n'
+    );
+  }
 }
 
 /** Shared singleton for future upload/deploy pipeline wiring. */
 export const dockerfileGenerator = new DockerfileGeneratorService();
+
+function assertPackageManagerProvisioned(plan: RuntimePlan): void {
+  const needed = nodeCommandsNeedProvisionedBinary([
+    plan.installCommand,
+    plan.buildCommand,
+    plan.startCommand,
+  ]);
+  if (!needed) return;
+
+  const commands = plan.provisionCommands ?? [];
+  if (commands.length > 0) return;
+
+  throw new DockerfileGeneratorError(
+    [
+      `Publy detected ${needed} but the runtime plan does not provision it.`,
+      '',
+      `Stage: dockerfile`,
+      `Package manager: ${needed}`,
+      `Requested version: ${plan.packageManagerVersion ?? '(none)'}`,
+      `Provisioning: ${plan.packageManagerProvisioning ?? '(none)'}`,
+      '',
+      `Refusing to generate a Dockerfile that would fail with "${needed}: not found".`,
+    ].join('\n'),
+    400,
+  );
+}
 
 /**
  * Splits a start command into argv tokens for Docker exec-form CMD.

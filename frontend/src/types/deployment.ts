@@ -10,6 +10,8 @@ export type DeploymentStatus =
 
 export interface Deployment {
   deploymentId: string;
+  projectId?: string | null;
+  deploymentNumber?: number | null;
   applicationName?: string | null;
   status: DeploymentStatus;
   framework: string | null;
@@ -30,9 +32,29 @@ export interface DeploymentListResponse {
   deployments: Deployment[];
 }
 
+/** Immutable runtime configuration snapshot for one deployment. */
+export interface DeploymentRuntimeConfig {
+  baseImage: string;
+  installCommand: string;
+  buildCommand: string;
+  startCommand: string;
+  exposedPort: number;
+  healthCheck: string;
+  environment: Record<string, string>;
+  packageManager?: string;
+  packageManagerVersion?: string | null;
+  packageManagerProvisioning?: string;
+}
+
 export interface DeploymentResponse {
   success: true;
   deployment: Deployment;
+  runtime?: DeploymentRuntimeConfig | null;
+}
+
+export interface DeploymentDetail {
+  deployment: Deployment;
+  runtime: DeploymentRuntimeConfig | null;
 }
 
 export interface DeploymentDeleteResponse {

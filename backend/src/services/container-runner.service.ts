@@ -21,6 +21,12 @@ export type ContainerRunInput = {
   deploymentId: string;
   imageName: string;
   plan: RuntimePlan;
+  /** User-defined variables from publy.json "env", injected at run time. */
+  environment?: Record<string, string>;
+  /** Stored as container labels so restarts can rediscover project linkage. */
+  applicationName?: string | null;
+  projectId?: string | null;
+  deploymentNumber?: number | null;
 };
 
 export type ContainerRunSuccess = {
@@ -106,16 +112,48 @@ export class ContainerRunnerService {
       };
     }
 
+    const projectEnvironment = input.environment ?? {};
+    const projectEnvironmentCount = Object.keys(projectEnvironment).length;
+
+    if (projectEnvironmentCount > 0) {
+      deploymentLog.write({
+        deploymentId,
+        source: 'CONTAINER',
+        level: 'INFO',
+        message: `Injecting ${projectEnvironmentCount} project environment variable(s) from publy.json.`,
+      });
+    }
+
+    // Project env may override plan defaults (e.g. NODE_ENV); PORT stays ours.
     const environment = {
       ...input.plan.environment,
+      ...projectEnvironment,
       PORT: String(containerPort),
     };
+
+    const labels: Record<string, string> = {
+      'publy.deployment-id': deploymentId,
+    };
+
+    if (input.applicationName) {
+      labels['publy.application-name'] = input.applicationName;
+    }
+
+    if (input.projectId) {
+      labels['publy.project-id'] = input.projectId;
+    }
+
+    if (input.deploymentNumber) {
+      labels['publy.deployment-number'] = String(input.deploymentNumber);
+    }
+
     const result = await this.docker.runContainer({
       containerName,
       imageName: input.imageName,
       hostPort,
       containerPort,
       environment,
+      labels,
     });
     logs.push(...result.logs);
     writeCommandLogs(deploymentId, 'CONTAINER', result.logs);
@@ -177,11 +215,40 @@ export class ContainerRunnerService {
       };
     }
 
+    // The container process being alive is not enough — verify the app
+    // actually answers HTTP on its published port before declaring RUNNING.
+    const probe = await this.probeHttpHealth(
+      deploymentId,
+      hostPort,
+      input.plan.healthCheck,
+    );
+
+    if (!probe.healthy) {
+      const containerLogs = await this.docker.getContainerLogs(containerName);
+      logs.push(...containerLogs.logs);
+      writeCommandLogs(deploymentId, 'APPLICATION', containerLogs.logs);
+
+      // Best-effort teardown so a FAILED deployment doesn't hold the port.
+      await this.docker.stopContainer(containerName);
+      await this.docker.removeContainer(containerName);
+      this.ports.release(hostPort);
+
+      const error = `Health check failed: ${probe.detail}`;
+      deploymentLog.write({
+        deploymentId,
+        source: 'CONTAINER',
+        level: 'ERROR',
+        message: error,
+      });
+
+      return { success: false, logs, error, hostPort };
+    }
+
     deploymentLog.write({
       deploymentId,
       source: 'CONTAINER',
       level: 'SUCCESS',
-      message: `Health check passed; container is running (${startupDurationMs}ms).`,
+      message: `Health check passed (${probe.detail}); container is running (${Date.now() - startedAt}ms).`,
     });
     const applicationLogs = await this.docker.getContainerLogs(containerName);
     logs.push(...applicationLogs.logs);
@@ -197,6 +264,58 @@ export class ContainerRunnerService {
       status: 'running',
       startupDurationMs,
       logs,
+    };
+  }
+
+  /**
+   * Polls the health check path over HTTP until the application responds.
+   * Any HTTP status below 500 counts as alive (404 on "/" is still a live
+   * server); connection errors and 5xx keep polling until the deadline.
+   */
+  private async probeHttpHealth(
+    deploymentId: string,
+    hostPort: number,
+    healthCheckPath: string,
+  ): Promise<{ healthy: boolean; detail: string }> {
+    const targetPath = healthCheckPath.startsWith('/')
+      ? healthCheckPath
+      : `/${healthCheckPath}`;
+    const url = `http://127.0.0.1:${hostPort}${targetPath}`;
+    const deadline = Date.now() + 30_000;
+    let lastFailure = 'no response';
+
+    deploymentLog.write({
+      deploymentId,
+      source: 'CONTAINER',
+      level: 'INFO',
+      message: `Probing health check at ${url}.`,
+    });
+
+    while (Date.now() < deadline) {
+      try {
+        const response = await fetch(url, {
+          signal: AbortSignal.timeout(5_000),
+          redirect: 'manual',
+        });
+
+        if (response.status < 500) {
+          return { healthy: true, detail: `HTTP ${response.status} on ${targetPath}` };
+        }
+
+        lastFailure = `HTTP ${response.status}`;
+      } catch (error) {
+        lastFailure =
+          error instanceof Error && error.name === 'TimeoutError'
+            ? 'request timed out'
+            : 'connection refused';
+      }
+
+      await delay(500);
+    }
+
+    return {
+      healthy: false,
+      detail: `no healthy HTTP response from ${url} within 30s (last: ${lastFailure}).`,
     };
   }
 

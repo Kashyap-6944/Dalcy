@@ -4,6 +4,7 @@
  * Coordinates lifecycle actions against registry records and DockerClient.
  * This is intentionally separate from the deployment creation pipeline.
  */
+import { appProxyService } from './app-proxy.service';
 import { dockerClient } from './docker-client.service';
 import { deploymentLog } from './deployment-log.service';
 import {
@@ -73,6 +74,8 @@ export class DeploymentManagementService {
       portAllocator.release(record.hostPort);
     }
 
+    appProxyService.closeSockets(deploymentId);
+
     const deployment = deploymentRegistry.update(deploymentId, {
       status: 'STOPPED',
       completedAt: new Date().toISOString(),
@@ -110,6 +113,7 @@ export class DeploymentManagementService {
     }
 
     if (current.running) {
+      appProxyService.closeSockets(deploymentId);
       const stopped = await dockerClient.stopContainer(record.containerName);
       logs.push(...stopped.logs);
       writeDockerLogs(deploymentId, 'CONTAINER', stopped.logs);
@@ -199,6 +203,8 @@ export class DeploymentManagementService {
     if (record.hostPort !== null) {
       portAllocator.release(record.hostPort);
     }
+
+    appProxyService.closeSockets(deploymentId);
 
     deploymentRegistry.update(deploymentId, {
       status: 'DELETED',

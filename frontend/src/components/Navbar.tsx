@@ -1,10 +1,15 @@
 "use client";
 
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { motion } from "framer-motion";
 import { Button } from "@/components/ui/Button";
+import { waitlistFormHref } from "@/lib/waitlist";
 
 export function Navbar() {
+  const pathname = usePathname();
+  const onProduct = pathname === "/product";
+
   return (
     <motion.header
       initial={{ opacity: 0, y: -12 }}
@@ -14,7 +19,7 @@ export function Navbar() {
     >
       <div className="mx-auto max-w-6xl px-6 py-4">
         <nav className="flex items-center justify-between rounded-2xl border border-white/[0.06] bg-[#0e0e10]/70 px-4 py-2.5 backdrop-blur-xl">
-          <Link href="/" className="flex items-center gap-2.5 group">
+          <Link href={onProduct ? "/product" : "/"} className="flex items-center gap-2.5 group">
             <div className="relative flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-[#5b8def] to-[#3d6fd4] shadow-[0_0_20px_-4px_rgba(91,141,239,0.6)]">
               <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
                 <path
@@ -53,17 +58,30 @@ export function Navbar() {
           </div>
 
           <div className="flex items-center gap-2">
-            <Button
-              href="/cli"
-              variant="secondary"
-              size="sm"
-              className="hidden sm:inline-flex"
-            >
-              Try CLI
-            </Button>
-            <Button href="/publish" size="sm">
-              Publish App
-            </Button>
+            {onProduct ? (
+              <>
+                <Button href="/" variant="ghost" size="sm" className="hidden sm:inline-flex">
+                  Try demo
+                </Button>
+                <Button href={waitlistFormHref()} size="sm">
+                  Get early access
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button
+                  href="/cli"
+                  variant="secondary"
+                  size="sm"
+                  className="hidden sm:inline-flex"
+                >
+                  Try CLI
+                </Button>
+                <Button href="/" size="sm">
+                  Publish App
+                </Button>
+              </>
+            )}
           </div>
         </nav>
       </div>
