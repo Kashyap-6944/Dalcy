@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { isPersistenceEnabled } from '../db/pool';
+import { activityRepository } from '../db/repositories/activity.repository';
+import { PersistQueue } from '../db/persist-queue';
 
 export const deploymentActivityStages = [
   'UPLOAD_STARTED',
@@ -11,6 +14,7 @@ export const deploymentActivityStages = [
   'DOCKERFILE_GENERATED',
   'DOCKER_BUILD_STARTED',
   'DOCKER_BUILD_COMPLETED',
+  'BUILD_QUEUED',
   'CONTAINER_STARTING',
   'CONTAINER_RUNNING',
   'HEALTH_CHECK_PASSED',
@@ -60,6 +64,20 @@ export type RecordDeploymentActivityInput = Omit<
  */
 export class DeploymentActivityService {
   private readonly activities = new Map<string, DeploymentActivity[]>();
+  private readonly persistQueue = new PersistQueue();
+
+  hydrate(entries: DeploymentActivity[]): void {
+    this.activities.clear();
+    for (const activity of entries) {
+      const list = this.activities.get(activity.deploymentId) ?? [];
+      list.push(cloneActivity(activity));
+      this.activities.set(activity.deploymentId, list);
+    }
+  }
+
+  async flush(): Promise<void> {
+    await this.persistQueue.flush();
+  }
 
   record(input: RecordDeploymentActivityInput): DeploymentActivity {
     const activity: DeploymentActivity = {
@@ -76,6 +94,10 @@ export class DeploymentActivityService {
       this.activities.get(input.deploymentId) ?? [];
     deploymentActivities.push(activity);
     this.activities.set(input.deploymentId, deploymentActivities);
+
+    if (isPersistenceEnabled()) {
+      this.persistQueue.enqueue(() => activityRepository.insert(activity));
+    }
 
     return cloneActivity(activity);
   }

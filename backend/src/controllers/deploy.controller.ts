@@ -5,6 +5,7 @@
  * All pipeline coordination is delegated to DeploymentOrchestratorService.
  */
 import type { Request, Response } from 'express';
+import { toPublicRuntimePlan } from '../http/public-deployment';
 import { deploymentOrchestrator } from '../services/deployment-orchestrator.service';
 
 /**
@@ -36,6 +37,7 @@ export async function deployProject(req: Request, res: Response): Promise<void> 
       success: false,
       failedStage: result.failedStage,
       error: result.error,
+      failure: result.failure,
       logs: result.logs,
       duration: result.duration,
     });
@@ -46,7 +48,7 @@ export async function deployProject(req: Request, res: Response): Promise<void> 
     success: true,
     deploymentId: result.deploymentId,
     analysis: result.analysis,
-    runtimePlan: result.runtimePlan,
+    runtimePlan: toPublicRuntimePlan(result.runtimePlan),
     image: result.image,
     container: result.container,
     duration: result.duration,

@@ -8,6 +8,8 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
+    "migrate": "tsx src/db/cli.ts",
+    "grant-admin": "tsx src/db/grant-admin.ts",
     "lint": "eslint .",
     "format": "prettier --write ."
   },
@@ -25,7 +27,8 @@
     "extract-zip": "^2.0.1",
     "handlebars": "^4.7.9",
     "http-proxy": "^1.18.1",
-    "multer": "^2.2.0"
+    "multer": "^2.2.0",
+    "pg": "^8.16.3"
   },
   "devDependencies": {
     "@eslint/js": "^9.18.0",
@@ -34,6 +37,7 @@
     "@types/http-proxy": "^1.17.17",
     "@types/multer": "^2.2.0",
     "@types/node": "^22.10.5",
+    "@types/pg": "^8.23.1",
     "eslint": "^9.18.0",
     "eslint-config-prettier": "^10.0.1",
     "prettier": "^3.4.2",

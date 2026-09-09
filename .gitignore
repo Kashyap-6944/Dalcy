@@ -1,9 +1,46 @@
+# Dependencies
 node_modules/
+
+# Environment (keep committed examples)
 .env
 .env.local
 .env.*.local
+.env.production
 !.env.example
+!.env.production.example
+
+# Local archives / decks (not source)
 *.zip
 *.pptx
+
+# OS
 .DS_Store
 Thumbs.db
+
+# Logs / caches / coverage
+logs/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.eslintcache
+coverage/
+
+# Build outputs (also ignored in package gitignores)
+dist/
+.next/
+out/
+*.tsbuildinfo
+
+# Repo-root copies of generated/runtime workspaces
+/generated/
+/uploads/
+/e2e-fixture/
+/e2e-activity-fixture/
+/e2e-log-fixture/
+/e2e-name-fixture/
+/e2e-system-fixture/
+
+# CLI session store if accidentally copied into the repo
+.publy/

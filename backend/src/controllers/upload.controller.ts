@@ -2,9 +2,13 @@
  * Upload controller.
  *
  * Responsibility: thin HTTP adapter — translate Express request/response into
- * upload.service calls. No storage or extraction logic lives here.
+ * upload.service calls. Quota checks happen here before extraction/build work
+ * is wasted; policy lives in the plan/quota services.
  */
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import type { Response } from 'express';
+import { env } from '../config/env';
 import type { UploadRequest } from '../middleware/upload.middleware';
 import {
   assertValidApplicationName,
@@ -16,7 +20,13 @@ import { deploymentRegistry } from '../services/deployment-registry.service';
 import { projectRegistry } from '../services/project-registry.service';
 import { ExtractorServiceError } from '../services/extractor.service';
 import { readPublishMetadata } from '../services/publy-config.service';
+import { currentUserContext } from '../identity/current-user.context';
 import { storeUploadedProject, UploadServiceError } from '../services/upload.service';
+import type { DeploymentRuntimeSnapshot } from '../services/deployment-registry.service';
+import type { RuntimePlan } from '../services/runtime-planner.service';
+import { quotaService } from '../plans/quota.service';
+import { QuotaExceededError, toQuotaResponse } from '../plans/quota.errors';
+import { toPublicRuntimePlan } from '../http/public-deployment';
 
 /**
  * POST /upload
@@ -52,12 +62,14 @@ export async function uploadProject(req: UploadRequest, res: Response): Promise<
       assertValidApplicationName(requestedName);
     }
 
-    deploymentRegistry.create({
-      deploymentId,
-      applicationName: requestedName ?? null,
-      status: 'UPLOADED',
-    });
-    registeredDeploymentId = deploymentId;
+    const user = currentUserContext.getCurrentUser();
+    try {
+      await quotaService.assertUploadAccepted(user.id, file.size);
+    } catch (error) {
+      await cleanupUploadWorkspace(deploymentId);
+      throw error;
+    }
+
     deploymentLog.write({
       deploymentId,
       source: 'UPLOAD',
@@ -80,25 +92,47 @@ export async function uploadProject(req: UploadRequest, res: Response): Promise<
       file,
       requestedName,
     });
+
+    let reserved;
+    try {
+      reserved = await quotaService.reservePublish({
+        userId: user.id,
+        applicationName: result.applicationName,
+        uploadBytes: file.size,
+        deploymentId,
+      });
+    } catch (error) {
+      await cleanupUploadWorkspace(deploymentId);
+      throw error;
+    }
+
+    projectRegistry.remember(reserved.project);
+    deploymentRegistry.remember(reserved.deployment);
+    registeredDeploymentId = deploymentId;
+
+    const project = await projectRegistry.ensureProject(
+      result.applicationName,
+      user.id,
+    );
+    const publishMeta = await readPublishMetadata(
+      deploymentId,
+      result.projectPath,
+    );
+    if (publishMeta) {
+      await projectRegistry.updateMetadata(project.projectId, publishMeta);
+    }
+    const deploymentNumber = await projectRegistry.nextDeploymentNumber(
+      project.projectId,
+    );
+    const runtimeSnapshot = result.plan
+      ? runtimeSnapshotFromPlan(result.plan)
+      : null;
     deploymentLog.write({
       deploymentId,
       source: 'UPLOAD',
       level: 'SUCCESS',
       message: 'Project upload processed successfully.',
     });
-    // Project-centric linkage: same application name → same project, next
-    // deployment number. First publish creates the project with Deployment #1.
-    const project = projectRegistry.ensureProject(result.applicationName);
-    const publishMeta = await readPublishMetadata(
-      deploymentId,
-      result.projectPath,
-    );
-    if (publishMeta) {
-      projectRegistry.updateMetadata(project.projectId, publishMeta);
-    }
-    const deploymentNumber = projectRegistry.nextDeploymentNumber(
-      project.projectId,
-    );
     deploymentLog.write({
       deploymentId,
       source: 'UPLOAD',
@@ -120,17 +154,19 @@ export async function uploadProject(req: UploadRequest, res: Response): Promise<
       },
     });
 
-    deploymentRegistry.update(deploymentId, {
+    await deploymentRegistry.update(deploymentId, {
       status: 'ANALYZED',
       applicationName: result.applicationName,
       projectId: project.projectId,
       deploymentNumber,
       framework: result.analysis.framework,
       runtime: result.analysis.runtime,
+      runtimeSnapshot,
+      uploadSizeBytes: reserved.deployment.uploadSizeBytes,
     });
 
     if (result.plan) {
-      deploymentRegistry.update(deploymentId, {
+      await deploymentRegistry.update(deploymentId, {
         status: 'PLANNED',
       });
     }
@@ -143,14 +179,14 @@ export async function uploadProject(req: UploadRequest, res: Response): Promise<
       deploymentNumber,
       message: 'Project uploaded and extracted successfully.',
       analysis: result.analysis,
-      plan: result.plan,
+      plan: toPublicRuntimePlan(result.plan),
     });
   } catch (error) {
     if (
       registeredDeploymentId &&
       deploymentRegistry.get(registeredDeploymentId)
     ) {
-      deploymentRegistry.update(registeredDeploymentId, {
+      await deploymentRegistry.update(registeredDeploymentId, {
         status: 'FAILED',
         completedAt: new Date().toISOString(),
       });
@@ -169,6 +205,11 @@ export async function uploadProject(req: UploadRequest, res: Response): Promise<
         message:
           error instanceof Error ? error.message : 'Project upload failed.',
       });
+    }
+
+    if (error instanceof QuotaExceededError) {
+      res.status(error.statusCode).json(toQuotaResponse(error));
+      return;
     }
 
     if (error instanceof ApplicationNameValidationError) {
@@ -201,10 +242,34 @@ function readRequestedApplicationName(req: UploadRequest): string | undefined {
   const body = req.body as Record<string, unknown> | undefined;
   const raw = body?.applicationName;
 
-  if (typeof raw !== 'string') {
-    return undefined;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
   }
 
-  const trimmed = raw.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
+  return undefined;
+}
+
+function runtimeSnapshotFromPlan(plan: RuntimePlan): DeploymentRuntimeSnapshot {
+  return {
+    baseImage: plan.baseImage,
+    installCommand: plan.installCommand,
+    buildCommand: plan.buildCommand,
+    startCommand: plan.startCommand,
+    exposedPort: plan.exposedPort,
+    healthCheck: plan.healthCheck,
+    packageManager: plan.packageManager,
+    packageManagerVersion: plan.packageManagerVersion,
+    packageManagerProvisioning: plan.packageManagerProvisioning,
+    memoryLimit: env.runtimeMemoryLimit,
+    cpuLimit: env.runtimeCpuLimit,
+    environment: { ...plan.environment },
+  };
+}
+
+async function cleanupUploadWorkspace(deploymentId: string): Promise<void> {
+  await fs.rm(path.join(env.uploadsDir, deploymentId), {
+    recursive: true,
+    force: true,
+  }).catch(() => undefined);
 }

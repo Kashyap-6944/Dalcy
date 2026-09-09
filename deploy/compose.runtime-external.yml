@@ -1,0 +1,11 @@
+# Optional overlay: attach to an existing `publy-runtime` network
+# (for example a workstation that already runs a local Publy API).
+#
+# Used automatically by `npm run test:external-beta` when the network exists.
+# A clean production host does not need this file — `docker-compose.prod.yml`
+# creates `publy-runtime`.
+
+networks:
+  publy-runtime:
+    name: publy-runtime
+    external: true

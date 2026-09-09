@@ -12,6 +12,7 @@ const apiOrigin = (
 ).replace(/\/$/, "");
 
 const nextConfig: NextConfig = {
+  output: "standalone",
   // Socket.IO's Engine.IO handshake is `/socket.io/?EIO=...`.
   // Next's default trailing-slash redirect turns that into `/socket.io`
   // which Express cannot GET. Leave path slashes to the origin app.

@@ -84,7 +84,8 @@ export default function DeployProgressPage() {
 
   const failedReason =
     status === "FAILED"
-      ? latestFailureMessage(activities) ??
+      ? deployment?.failure?.explanation ??
+        latestFailureMessage(activities) ??
         "The deployment did not finish successfully."
       : deploymentQuery.isError
         ? humanizeDeploymentError(getApiErrorMessage(deploymentQuery.error))
@@ -111,6 +112,7 @@ export default function DeployProgressPage() {
         >
           <PublishingExperience
             applicationName={deployment?.applicationName}
+            framework={deployment?.framework}
             status={
               status === "PLANNED" && kickedOffDeployments.has(deploymentId)
                 ? "BUILDING"
@@ -135,7 +137,7 @@ export default function DeployProgressPage() {
             <DeploymentSuccess
               deployment={deployment}
               runtime={runtime}
-              onUploadAnother={() => router.push("/")}
+              onUploadAnother={() => router.push("/publish")}
             />
           </MagicUploadShell>
         </motion.div>
@@ -152,10 +154,11 @@ export default function DeployProgressPage() {
           <MagicUploadShell>
             <DeploymentFailure
               reason={failedReason}
+              failure={deployment?.failure}
               deploymentId={deploymentId || null}
               status={status}
               activities={activities}
-              onRetry={() => router.push("/")}
+              onRetry={() => router.push("/publish")}
             />
           </MagicUploadShell>
         </motion.div>

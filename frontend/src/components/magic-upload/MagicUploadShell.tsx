@@ -8,7 +8,7 @@ interface MagicUploadShellProps {
   statusLabel?: string | null;
 }
 
-/** Minimal chrome for Magic Upload — no sidebar, no tables, no auth. */
+/** Minimal chrome for Magic Upload — no sidebar, no tables. */
 export function MagicUploadShell({
   children,
   statusLabel = null,
@@ -43,6 +43,24 @@ export function MagicUploadShell({
               {statusLabel}
             </div>
           )}
+          <Link
+            href="/pricing"
+            className="text-sm text-zinc-500 transition-colors hover:text-zinc-200"
+          >
+            Pricing
+          </Link>
+          <Link
+            href="/login"
+            className="text-sm text-zinc-500 transition-colors hover:text-zinc-200"
+          >
+            Log in
+          </Link>
+          <Link
+            href="/signup"
+            className="text-sm text-zinc-500 transition-colors hover:text-zinc-200"
+          >
+            Sign up
+          </Link>
           <Link
             href="/dashboard"
             className="text-sm text-zinc-500 transition-colors hover:text-zinc-200"

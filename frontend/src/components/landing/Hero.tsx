@@ -51,7 +51,7 @@ export function Hero() {
         >
           <WaitlistCta />
           <div className="mt-5">
-            <Button href="/" variant="ghost" size="sm">
+            <Button href="/publish" variant="ghost" size="sm">
               Try the demo
             </Button>
           </div>

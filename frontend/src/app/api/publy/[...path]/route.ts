@@ -10,18 +10,13 @@
  * fully buffered in the Next.js process before reaching Express.
  */
 import type { NextRequest } from "next/server";
+import { apiOrigin } from "@/lib/api-origin";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 /** Allow long-running upload + deploy proxy calls in self-hosted / Node runtimes. */
 export const maxDuration = 300;
 
-function apiOrigin(): string {
-  return (process.env.PUBLY_API_ORIGIN ?? "http://localhost:4000").replace(
-    /\/$/,
-    "",
-  );
-}
 
 type RouteContext = {
   params: Promise<{ path: string[] }>;
@@ -45,6 +40,16 @@ async function proxy(
 
   headers.set("accept", request.headers.get("accept") ?? "application/json");
 
+  const cookie = request.headers.get("cookie");
+  if (cookie) {
+    headers.set("cookie", cookie);
+  }
+
+  const authorization = request.headers.get("authorization");
+  if (authorization) {
+    headers.set("authorization", authorization);
+  }
+
   const method = request.method.toUpperCase();
   const hasBody = method !== "GET" && method !== "HEAD";
 
@@ -63,6 +68,10 @@ async function proxy(
 
     if (upstreamContentType) {
       responseHeaders.set("content-type", upstreamContentType);
+    }
+
+    for (const setCookie of upstream.headers.getSetCookie()) {
+      responseHeaders.append("set-cookie", setCookie);
     }
 
     return new Response(upstream.body, {

@@ -1,0 +1,22 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    # Not publy-* — application containers are publy-{deploymentUuid}.
+    container_name: dalcy-postgres
+    environment:
+      POSTGRES_USER: publy
+      POSTGRES_PASSWORD: publy
+      POSTGRES_DB: publy
+    # Host-only. Never publish 0.0.0.0:5432.
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - publy_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U publy -d publy"]
+      interval: 2s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  publy_postgres:

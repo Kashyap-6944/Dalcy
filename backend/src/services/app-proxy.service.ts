@@ -8,6 +8,7 @@
 import type { Socket } from 'node:net';
 import { deploymentRegistry } from './deployment-registry.service';
 import { projectRegistry } from './project-registry.service';
+import { resolveRuntimeHttpOrigin } from './runtime-target';
 
 export type AppProxyTarget =
   | {
@@ -116,12 +117,27 @@ export class AppProxyService {
       };
     }
 
+    const targetOrigin = resolveRuntimeHttpOrigin({
+      containerName: live.containerName,
+      hostPort: live.hostPort,
+      containerPort: live.runtimeSnapshot?.exposedPort ?? null,
+    });
+
+    if (!targetOrigin) {
+      return {
+        ok: false,
+        statusCode: 503,
+        error: `Project "${slug}" has no published port.`,
+        code: 'NO_PORT',
+      };
+    }
+
     return {
       ok: true,
       projectSlug: project.shareSlug,
       deploymentId: live.deploymentId,
       hostPort: live.hostPort,
-      targetOrigin: `http://127.0.0.1:${live.hostPort}`,
+      targetOrigin,
     };
   }
 

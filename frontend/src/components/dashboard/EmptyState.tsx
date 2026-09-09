@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { Box } from "lucide-react";
 
 export function EmptyState() {
@@ -7,12 +8,19 @@ export function EmptyState() {
         <Box className="h-5 w-5 text-zinc-400" />
       </div>
       <h2 className="text-base font-semibold text-zinc-100">
-        No projects yet
+        Publish your first app
       </h2>
-      <p className="mt-2 text-sm text-zinc-500">
-        Publish your first application from the command line.
+      <p className="mt-2 max-w-sm text-sm text-zinc-500">
+        Upload a ZIP. Publy builds it and gives you one link to share — like a
+        Google Doc for software.
       </p>
-      <div className="mt-5 rounded-lg border border-white/[0.08] bg-black/30 px-4 py-2.5 font-mono text-sm text-zinc-300">
+      <Link
+        href="/publish?welcome=1"
+        className="mt-5 inline-flex h-10 items-center justify-center rounded-lg bg-white px-4 text-sm font-medium text-zinc-950 transition-colors hover:bg-zinc-100"
+      >
+        Publish an app
+      </Link>
+      <div className="mt-4 rounded-lg border border-white/[0.08] bg-black/30 px-4 py-2.5 font-mono text-sm text-zinc-300">
         <span className="mr-2 text-zinc-600">$</span>
         publy publish
       </div>

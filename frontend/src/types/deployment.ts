@@ -8,6 +8,14 @@ export type DeploymentStatus =
   | "FAILED"
   | "DELETED";
 
+export interface DeploymentFailureInfo {
+  code: string;
+  stage: string;
+  title: string;
+  explanation: string;
+  hint: string;
+}
+
 export interface Deployment {
   deploymentId: string;
   projectId?: string | null;
@@ -22,6 +30,10 @@ export interface Deployment {
   containerName: string | null;
   hostPort: number | null;
   url: string | null;
+  /** Canonical /p/<slug> URL from the API. */
+  publicUrl?: string | null;
+  failure?: DeploymentFailureInfo | null;
+  queued?: boolean;
   startedAt: string | null;
   completedAt: string | null;
   updatedAt: string;
@@ -40,10 +52,12 @@ export interface DeploymentRuntimeConfig {
   startCommand: string;
   exposedPort: number;
   healthCheck: string;
-  environment: Record<string, string>;
+  environment?: Record<string, string>;
   packageManager?: string;
   packageManagerVersion?: string | null;
   packageManagerProvisioning?: string;
+  memoryLimit?: string;
+  cpuLimit?: string;
 }
 
 export interface DeploymentResponse {

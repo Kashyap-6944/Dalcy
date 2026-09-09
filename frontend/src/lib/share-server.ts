@@ -1,11 +1,5 @@
 import type { ShareResolveResponse } from "@/types/share";
-
-function apiOrigin(): string {
-  return (process.env.PUBLY_API_ORIGIN ?? "http://localhost:4000").replace(
-    /\/$/,
-    "",
-  );
-}
+import { apiOrigin } from "@/lib/api-origin";
 
 /** Server-side share resolve for OG metadata + Share Page SSR. */
 export async function fetchShareServer(

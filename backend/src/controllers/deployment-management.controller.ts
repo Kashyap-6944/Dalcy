@@ -11,20 +11,39 @@ import {
 } from '../services/deployment-activity.service';
 import { deploymentLog } from '../services/deployment-log.service';
 import { deploymentManagement } from '../services/deployment-management.service';
+import { getOwnedDeployment, listOwnedProjectIds } from '../identity/authorization.service';
 import { deploymentRegistry } from '../services/deployment-registry.service';
 import { getDeployment } from '../services/upload.service';
+import {
+  toPublicDeployment,
+  toPublicRuntimePlan,
+  toPublicRuntimeSnapshot,
+} from '../http/public-deployment';
 
-export function listDeployments(_req: Request, res: Response): void {
+export async function listDeployments(
+  _req: Request,
+  res: Response,
+): Promise<void> {
+  const projectIds = listOwnedProjectIds();
   res.status(200).json({
     success: true,
-    deployments: deploymentRegistry.list(),
+    deployments: deploymentRegistry
+      .list()
+      .filter(
+        (deployment) =>
+          deployment.projectId !== null && projectIds.has(deployment.projectId),
+      )
+      .map((deployment) => toPublicDeployment(deployment)),
   });
 }
 
-export function getDeploymentRecord(req: Request, res: Response): void {
+export async function getDeploymentRecord(
+  req: Request,
+  res: Response,
+): Promise<void> {
   const deploymentId = readDeploymentId(req);
   const deployment = deploymentId
-    ? deploymentRegistry.get(deploymentId)
+    ? getOwnedDeployment(deploymentId)
     : undefined;
 
   if (!deployment) {
@@ -39,26 +58,38 @@ export function getDeploymentRecord(req: Request, res: Response): void {
   // record is still in memory. Older clients simply ignore this field.
   const uploadRecord = deploymentId ? getDeployment(deploymentId) : undefined;
   const runtime = uploadRecord?.plan
-    ? {
-        baseImage: uploadRecord.plan.baseImage,
-        installCommand: uploadRecord.plan.installCommand,
-        buildCommand: uploadRecord.plan.buildCommand,
-        startCommand: uploadRecord.plan.startCommand,
-        exposedPort: uploadRecord.plan.exposedPort,
-        healthCheck: uploadRecord.plan.healthCheck,
-        packageManager: uploadRecord.plan.packageManager,
-        packageManagerVersion: uploadRecord.plan.packageManagerVersion,
-        packageManagerProvisioning: uploadRecord.plan.packageManagerProvisioning,
-        environment: {
-          ...uploadRecord.plan.environment,
-          ...uploadRecord.environment,
-        },
-      }
-    : null;
+    ? toPublicRuntimePlan(uploadRecord.plan)
+    : toPublicRuntimeSnapshot(deployment.runtimeSnapshot);
+
+  const activities = deploymentId
+    ? deploymentActivity.list(deploymentId)
+    : [];
+  const latest = activities.at(-1);
+  const queued = latest?.stage === 'BUILD_QUEUED';
+  const latestFailure = [...activities]
+    .reverse()
+    .find((activity) => activity.stage === 'FAILED');
+  const failedStage =
+    typeof latestFailure?.metadata?.failedStage === 'string'
+      ? latestFailure.metadata.failedStage
+      : undefined;
+  const technical =
+    typeof latestFailure?.metadata?.technical === 'string'
+      ? latestFailure.metadata.technical
+      : latestFailure?.message;
+  const code =
+    typeof latestFailure?.metadata?.code === 'string'
+      ? latestFailure.metadata.code
+      : undefined;
 
   res.status(200).json({
     success: true,
-    deployment,
+    deployment: toPublicDeployment(deployment, {
+      failedStage,
+      error: technical,
+      code,
+      queued,
+    }),
     runtime,
   });
 }
@@ -149,6 +180,14 @@ async function handleAction(
     return;
   }
 
+  if (!getOwnedDeployment(deploymentId)) {
+    res.status(404).json({
+      success: false,
+      error: `Deployment "${deploymentId}" not found.`,
+    });
+    return;
+  }
+
   try {
     deploymentActivity.record({
       deploymentId,
@@ -184,7 +223,11 @@ async function handleAction(
       message: activityAction.completedMessage,
       metadata: { operation: activityAction.operation },
     });
-    res.status(200).json(result);
+    res.status(200).json(
+      'deployment' in result
+        ? { ...result, deployment: toPublicDeployment(result.deployment) }
+        : result,
+    );
   } catch (error) {
     deploymentLog.write({
       deploymentId,

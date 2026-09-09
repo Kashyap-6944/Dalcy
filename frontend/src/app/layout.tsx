@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { Providers } from "./providers";
+import { siteOrigin } from "@/lib/site-origin";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -14,15 +15,10 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL(
-    process.env.NEXT_PUBLIC_SITE_URL ??
-      process.env.PUBLIC_APP_BASE_URL ??
-      process.env.PUBLIC_SHARE_BASE_URL ??
-      "http://localhost:3000",
-  ),
-  title: "Publy — Publish your software in seconds",
+  metadataBase: new URL(siteOrigin()),
+  title: "Publy — Publish software, not infrastructure",
   description:
-    "Drag & drop a ZIP. Publy handles everything else. Publishing software should be as easy as sharing a Google Doc.",
+    "AI made building easy. Shipping is still a cloud degree. Publy turns a folder into a live URL.",
   openGraph: {
     siteName: "Publy",
     type: "website",

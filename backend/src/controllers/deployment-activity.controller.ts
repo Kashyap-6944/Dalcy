@@ -1,6 +1,6 @@
 import type { Request, Response } from 'express';
+import { getOwnedDeployment } from '../identity/authorization.service';
 import { deploymentActivity } from '../services/deployment-activity.service';
-import { deploymentRegistry } from '../services/deployment-registry.service';
 
 export function listDeploymentActivity(req: Request, res: Response): void {
   const rawDeploymentId = req.params.deploymentId;
@@ -16,8 +16,16 @@ export function listDeploymentActivity(req: Request, res: Response): void {
     return;
   }
 
-  const applicationName =
-    deploymentRegistry.get(deploymentId)?.applicationName ?? null;
+  const deployment = getOwnedDeployment(deploymentId);
+  if (!deployment) {
+    res.status(404).json({
+      success: false,
+      error: `Deployment "${deploymentId}" not found.`,
+    });
+    return;
+  }
+
+  const applicationName = deployment.applicationName ?? null;
 
   res.status(200).json({
     success: true,

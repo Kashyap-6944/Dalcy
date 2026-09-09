@@ -1,14 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
 import { motion } from "framer-motion";
 import { Button } from "@/components/ui/Button";
-import { waitlistFormHref } from "@/lib/waitlist";
+import { useCurrentUser } from "@/hooks/useAuth";
 
 export function Navbar() {
-  const pathname = usePathname();
-  const onProduct = pathname === "/product";
+  const userQuery = useCurrentUser();
+  const user = userQuery.data;
 
   return (
     <motion.header
@@ -19,7 +18,7 @@ export function Navbar() {
     >
       <div className="mx-auto max-w-6xl px-6 py-4">
         <nav className="flex items-center justify-between rounded-2xl border border-white/[0.06] bg-[#0e0e10]/70 px-4 py-2.5 backdrop-blur-xl">
-          <Link href={onProduct ? "/product" : "/"} className="flex items-center gap-2.5 group">
+          <Link href="/" className="flex items-center gap-2.5 group">
             <div className="relative flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-[#5b8def] to-[#3d6fd4] shadow-[0_0_20px_-4px_rgba(91,141,239,0.6)]">
               <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
                 <path
@@ -37,48 +36,65 @@ export function Navbar() {
           </Link>
 
           <div className="hidden items-center gap-8 md:flex">
-            <a
-              href="#shift"
+            <Link
+              href="/#shift"
               className="text-sm text-zinc-400 transition-colors hover:text-zinc-100"
             >
               The shift
-            </a>
-            <a
-              href="#cli"
+            </Link>
+            <Link
+              href="/pricing"
+              className="text-sm text-zinc-400 transition-colors hover:text-zinc-100"
+            >
+              Pricing
+            </Link>
+            <Link
+              href="/#cli"
               className="text-sm text-zinc-400 transition-colors hover:text-zinc-100"
             >
               CLI
-            </a>
-            <a
-              href="#faq"
+            </Link>
+            <Link
+              href="/#faq"
               className="text-sm text-zinc-400 transition-colors hover:text-zinc-100"
             >
               FAQ
-            </a>
+            </Link>
           </div>
 
           <div className="flex items-center gap-2">
-            {onProduct ? (
+            <Link
+              href="/pricing"
+              className="mr-1 text-sm text-zinc-400 transition-colors hover:text-zinc-100 md:hidden"
+            >
+              Pricing
+            </Link>
+            {user ? (
               <>
-                <Button href="/" variant="ghost" size="sm" className="hidden sm:inline-flex">
-                  Try demo
+                <Button
+                  href="/publish"
+                  variant="ghost"
+                  size="sm"
+                  className="hidden sm:inline-flex"
+                >
+                  Publish
                 </Button>
-                <Button href={waitlistFormHref()} size="sm">
-                  Get early access
+                <Button href="/dashboard" size="sm">
+                  Dashboard
                 </Button>
               </>
             ) : (
               <>
                 <Button
-                  href="/cli"
-                  variant="secondary"
+                  href="/login"
+                  variant="ghost"
                   size="sm"
                   className="hidden sm:inline-flex"
                 >
-                  Try CLI
+                  Log in
                 </Button>
-                <Button href="/" size="sm">
-                  Publish App
+                <Button href="/signup" size="sm">
+                  Get early access
                 </Button>
               </>
             )}

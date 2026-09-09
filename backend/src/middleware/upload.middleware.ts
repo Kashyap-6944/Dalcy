@@ -120,9 +120,12 @@ export function uploadProjectMiddleware(req: Request, res: Response, next: NextF
     if (err instanceof MulterError) {
       writeUploadError(deploymentId, err.message);
       if (err.code === 'LIMIT_FILE_SIZE') {
-        res.status(400).json({
+        res.status(413).json({
           success: false,
-          error: 'File too large. Maximum upload size is 250MB.',
+          code: 'UPLOAD_SIZE_LIMIT_EXCEEDED',
+          error: 'Upload exceeds your plan limit',
+          limitBytes: env.maxUploadBytes,
+          attemptedBytes: env.maxUploadBytes + 1,
         });
         return;
       }

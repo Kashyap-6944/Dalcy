@@ -20,6 +20,14 @@ import {
 export function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
+  if (isProtectedAppPath(pathname) && !request.cookies.get("publy_session")?.value) {
+    const login = request.nextUrl.clone();
+    login.pathname = "/login";
+    login.search = "";
+    login.searchParams.set("next", pathname);
+    return NextResponse.redirect(login);
+  }
+
   if (isWebSocketUpgrade(request)) {
     if (isRootRealtimePath(pathname)) {
       const slug = readOriginProxySlugFrom(request);
@@ -109,8 +117,27 @@ function readOriginProxySlugFrom(request: NextRequest): string | null {
   });
 }
 
+function isProtectedAppPath(pathname: string): boolean {
+  return (
+    pathname === "/dashboard" ||
+    pathname.startsWith("/dashboard/") ||
+    pathname === "/publish" ||
+    pathname.startsWith("/publish/") ||
+    pathname.startsWith("/deploy/") ||
+    pathname === "/admin" ||
+    pathname.startsWith("/admin/")
+  );
+}
+
 export const config = {
   matcher: [
+    "/dashboard",
+    "/dashboard/:path*",
+    "/publish",
+    "/publish/:path*",
+    "/deploy/:path*",
+    "/admin",
+    "/admin/:path*",
     "/p/:path*",
     "/socket.io",
     "/socket.io/",

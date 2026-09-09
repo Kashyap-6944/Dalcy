@@ -1,8 +1,10 @@
 /**
  * Canonical public application URL through Publy's reverse proxy.
  * Prefer the current browser origin so local Copy/Open always works;
- * fall back to the API-provided absolute URL.
+ * fall back to the API-provided absolute URL, then configured site origin.
  */
+import { publicAppUrl } from "@/lib/site-origin";
+
 export function resolveShareUrl(
   shareSlug: string | null | undefined,
   serverPublicUrl?: string | null,
@@ -15,7 +17,7 @@ export function resolveShareUrl(
     return `${window.location.origin}/p/${shareSlug}`;
   }
 
-  return serverPublicUrl ?? `http://localhost:3000/p/${shareSlug}`;
+  return serverPublicUrl ?? publicAppUrl(shareSlug);
 }
 
 /** @deprecated Use resolveShareUrl — same canonical /p/<slug> URL. */

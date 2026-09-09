@@ -5,6 +5,7 @@
  * Commands use spawn() so stdout/stderr can be streamed in future milestones.
  */
 import { spawn } from 'node:child_process';
+import { env } from '../config/env';
 
 export type DockerCommandResult = {
   exitCode: number;
@@ -27,6 +28,8 @@ export type DockerRunContainerInput = {
   environment?: Record<string, string>;
   /** Container labels, used to rediscover Publy containers after restarts. */
   labels?: Record<string, string>;
+  memoryLimit?: string;
+  cpuLimit?: string;
 };
 
 export type DockerContainerInspection = {
@@ -58,14 +61,51 @@ export class DockerClientService {
     ]);
   }
 
+  /**
+   * Creates a bridge network if it does not already exist.
+   * Returns true when the network is usable.
+   */
+  async ensureNetwork(networkName: string): Promise<boolean> {
+    const inspect = await this.spawnDocker(['network', 'inspect', networkName]);
+    if (inspect.exitCode === 0) {
+      return true;
+    }
+
+    const created = await this.spawnDocker([
+      'network',
+      'create',
+      '--driver',
+      'bridge',
+      '--label',
+      'publy.role=runtime',
+      networkName,
+    ]);
+
+    if (created.exitCode === 0) {
+      return true;
+    }
+
+    const alreadyExists = /already exists/i.test(
+      `${created.stderr}\n${created.stdout}`,
+    );
+    return alreadyExists;
+  }
+
   runContainer(input: DockerRunContainerInput): Promise<DockerCommandResult> {
+    const publish = `${env.runtimeBind}:${input.hostPort}:${input.containerPort}`;
     const args = [
       'run',
       '-d',
       '--name',
       input.containerName,
+      '--network',
+      env.runtimeNetwork,
       '-p',
-      `${input.hostPort}:${input.containerPort}`,
+      publish,
+      '--memory',
+      input.memoryLimit ?? env.runtimeMemoryLimit,
+      '--cpus',
+      input.cpuLimit ?? env.runtimeCpuLimit,
     ];
 
     for (const [key, value] of Object.entries(input.environment ?? {})) {
@@ -165,6 +205,10 @@ export class DockerClientService {
 
   removeContainer(containerNameOrId: string): Promise<DockerCommandResult> {
     return this.spawnDocker(['rm', containerNameOrId]);
+  }
+
+  removeImage(imageName: string): Promise<DockerCommandResult> {
+    return this.spawnDocker(['image', 'rm', '-f', imageName]);
   }
 
   async containerExists(containerNameOrId: string): Promise<boolean> {

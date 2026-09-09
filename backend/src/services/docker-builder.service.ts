@@ -21,6 +21,7 @@ export type DockerBuildInput = {
   packageManagerVersion?: string | null;
   packageManagerProvisioning?: string;
   provisionCommands?: string[];
+  timeoutMs?: number;
 };
 
 export type DockerBuildSuccess = {
@@ -87,9 +88,22 @@ export class DockerBuilderService {
       ],
       logs,
       deploymentId,
+      input.timeoutMs,
     );
 
     const buildDurationMs = Date.now() - startedAt;
+
+    if (buildResult.timedOut) {
+      const seconds = Math.round((input.timeoutMs ?? 0) / 1000) || 600;
+      const error = `Build exceeded the maximum duration of ${seconds} seconds.`;
+      deploymentLog.write({
+        deploymentId,
+        source: 'DOCKER',
+        level: 'ERROR',
+        message: error,
+      });
+      return { success: false, logs, error };
+    }
 
     if (buildResult.exitCode !== 0) {
       const rawError =
@@ -160,6 +174,7 @@ type CommandResult = {
   exitCode: number;
   stdout: string;
   stderr: string;
+  timedOut?: boolean;
 };
 
 /**
@@ -170,6 +185,7 @@ function runDockerCommand(
   args: string[],
   logs: string[],
   deploymentId: string,
+  timeoutMs?: number,
 ): Promise<CommandResult> {
   return new Promise((resolve) => {
     const child = spawn('docker', args, {
@@ -179,6 +195,38 @@ function runDockerCommand(
 
     let stdout = '';
     let stderr = '';
+    let settled = false;
+    let timedOut = false;
+    let timer: NodeJS.Timeout | undefined;
+
+    const finish = (exitCode: number) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (timer) {
+        clearTimeout(timer);
+      }
+      resolve({
+        exitCode,
+        stdout,
+        stderr,
+        timedOut,
+      });
+    };
+
+    if (timeoutMs && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        logs.push(`[error] docker build timed out after ${timeoutMs}ms`);
+        child.kill('SIGTERM');
+        setTimeout(() => {
+          if (!settled) {
+            child.kill('SIGKILL');
+          }
+        }, 5_000).unref();
+      }, timeoutMs);
+    }
 
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
@@ -205,15 +253,11 @@ function runDockerCommand(
         level: 'ERROR',
         message,
       });
-      resolve({ exitCode: 1, stdout, stderr: stderr || message });
+      finish(1);
     });
 
     child.on('close', (code) => {
-      resolve({
-        exitCode: code ?? 1,
-        stdout,
-        stderr,
-      });
+      finish(timedOut ? 124 : code ?? 1);
     });
   });
 }

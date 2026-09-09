@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { isPersistenceEnabled } from '../db/pool';
+import { logRepository } from '../db/repositories/log.repository';
+import { PersistQueue } from '../db/persist-queue';
 
 export const deploymentLogSources = [
   'SYSTEM',
@@ -35,6 +38,20 @@ export type WriteDeploymentLogInput = Omit<
  */
 export class DeploymentLogService {
   private readonly logs = new Map<string, DeploymentLog[]>();
+  private readonly persistQueue = new PersistQueue();
+
+  hydrate(entries: DeploymentLog[]): void {
+    this.logs.clear();
+    for (const entry of entries) {
+      const list = this.logs.get(entry.deploymentId) ?? [];
+      list.push({ ...entry });
+      this.logs.set(entry.deploymentId, list);
+    }
+  }
+
+  async flush(): Promise<void> {
+    await this.persistQueue.flush();
+  }
 
   write(input: WriteDeploymentLogInput): DeploymentLog {
     const entry: DeploymentLog = {
@@ -49,6 +66,10 @@ export class DeploymentLogService {
     const deploymentLogs = this.logs.get(input.deploymentId) ?? [];
     deploymentLogs.push(entry);
     this.logs.set(input.deploymentId, deploymentLogs);
+
+    if (isPersistenceEnabled()) {
+      this.persistQueue.enqueue(() => logRepository.insert(entry));
+    }
 
     return { ...entry };
   }

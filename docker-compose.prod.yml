@@ -1,0 +1,149 @@
+# Production/beta topology for Publy.
+#
+#   Internet → Caddy :80/:443 (TLS)
+#                → publy-web (internal)
+#                     → /api/publy/*  → publy-api
+#                     → /p/<slug>     → publy-api /proxy → user containers
+#
+# Only Caddy publishes host ports. PostgreSQL, the API, the dashboard, the
+# Docker socket, and user-app host ports stay private.
+#
+# Usage (from the repo root):
+#   copy .env.production.example to .env.production
+#   docker compose --env-file .env.production -f docker-compose.prod.yml up --build -d
+#
+# Dress rehearsal without public DNS (internal TLS):
+#   CADDYFILE=Caddyfile.internal
+#
+# The API container needs the host Docker engine (socket mount) so it can
+# build and run user application containers. Those containers join
+# `publy-runtime`. Postgres stays on `publy-internal` only.
+
+name: publy
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: publy-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-publy}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.production}
+      POSTGRES_DB: ${POSTGRES_DB:-publy}
+    volumes:
+      - publy_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - publy-internal
+
+  api:
+    build:
+      context: ./backend
+    container_name: publy-api
+    restart: unless-stopped
+    env_file:
+      - path: .env.production
+        required: false
+    environment:
+      PUBLY_ENV: production
+      NODE_ENV: production
+      PORT: "4000"
+      DATABASE_URL: postgresql://${POSTGRES_USER:-publy}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-publy}
+      PUBLY_PUBLIC_URL: ${PUBLY_PUBLIC_URL:?set PUBLY_PUBLIC_URL in .env.production}
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-${PUBLY_PUBLIC_URL}}
+      SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET in .env.production}
+      PUBLY_STORAGE_PATH: /var/lib/publy
+      PUBLY_RUNTIME_NETWORK: publy-runtime
+      PUBLY_RUNTIME_BIND: 127.0.0.1
+      PUBLY_RUNTIME_PROXY_MODE: network
+      AUTH_COOKIE_SECURE: "1"
+      PUBLY_MAX_CONCURRENT_BUILDS: ${PUBLY_MAX_CONCURRENT_BUILDS:-1}
+      PUBLY_BUILD_TIMEOUT_SECONDS: ${PUBLY_BUILD_TIMEOUT_SECONDS:-600}
+      PUBLY_RUNTIME_MEMORY_LIMIT: ${PUBLY_RUNTIME_MEMORY_LIMIT:-512m}
+      PUBLY_RUNTIME_CPU_LIMIT: ${PUBLY_RUNTIME_CPU_LIMIT:-0.5}
+    volumes:
+      - publy_storage:/var/lib/publy
+      - /var/run/docker.sock:/var/run/docker.sock
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4000/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    networks:
+      - publy-internal
+      - publy-runtime
+
+  web:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_SITE_URL: ${PUBLY_PUBLIC_URL:?set PUBLY_PUBLIC_URL in .env.production}
+        PUBLY_API_ORIGIN: http://api:4000
+    container_name: publy-web
+    restart: unless-stopped
+    environment:
+      PUBLY_API_ORIGIN: http://api:4000
+      NEXT_PUBLIC_SITE_URL: ${PUBLY_PUBLIC_URL}
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    networks:
+      - publy-internal
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: publy-caddy
+    restart: unless-stopped
+    environment:
+      PUBLY_DOMAIN: ${PUBLY_DOMAIN:?set PUBLY_DOMAIN in .env.production}
+      CADDY_EMAIL: ${CADDY_EMAIL:-ops@localhost}
+    ports:
+      - "${CADDY_HTTP_PORT:-80}:80"
+      - "${CADDY_HTTPS_PORT:-443}:443"
+      - "${CADDY_HTTPS_PORT:-443}:443/udp"
+    volumes:
+      - ./deploy/caddy/${CADDYFILE:-Caddyfile}:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      web:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "caddy", "version"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    networks:
+      - publy-internal
+
+networks:
+  publy-internal:
+    driver: bridge
+  publy-runtime:
+    name: publy-runtime
+    driver: bridge
+
+volumes:
+  publy_postgres:
+  publy_storage:
+  caddy_data:
+  caddy_config:

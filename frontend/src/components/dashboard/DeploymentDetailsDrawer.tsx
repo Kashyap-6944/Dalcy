@@ -223,21 +223,9 @@ export function DeploymentDetailsDrawer({
                 <p className="mb-2 mt-6 text-xs text-zinc-600">
                   Environment variables
                 </p>
-                {Object.keys(runtime.environment).length > 0 ? (
-                  <div className="divide-y divide-white/[0.06] rounded-xl border border-white/[0.08] bg-black/30 px-4">
-                    {Object.entries(runtime.environment).map(([key, value]) => (
-                      <div key={key} className="py-3 font-mono text-xs">
-                        <span className="text-emerald-300">{key}</span>
-                        <span className="text-zinc-600">=</span>
-                        <span className="break-all text-zinc-300">{value}</span>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-sm text-zinc-600">
-                    No environment variables.
-                  </p>
-                )}
+                <p className="text-sm text-zinc-600">
+                  Runtime environment values are not returned by the API.
+                </p>
               </>
             ) : (
               <p className="text-sm text-zinc-500">

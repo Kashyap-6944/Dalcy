@@ -29,7 +29,7 @@ export function registerStatusCommand(program: Command): void {
           ['Status', deployment.status],
           ['Framework', formatFramework(deployment.framework)],
           ['Runtime', deployment.runtime],
-          ['Public URL', slug ? buildPublicAppUrl(slug) : '—'],
+          ['Public URL', deployment.publicUrl ?? (slug ? buildPublicAppUrl(slug) : '—')],
           ['Image', deployment.imageName],
           ['Image ID', deployment.imageId],
           ['Container', deployment.containerName],

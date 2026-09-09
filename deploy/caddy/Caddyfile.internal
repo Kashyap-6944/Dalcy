@@ -1,0 +1,45 @@
+# Dress-rehearsal / lab Caddyfile — internal TLS (no Let's Encrypt).
+#
+# Use when DNS does not yet point at this host, or when verifying Compose
+# on a workstation. Browsers will warn about the private CA; curl -k is fine.
+#
+# Set CADDYFILE=Caddyfile.internal in the Compose env file.
+
+{
+	local_certs
+}
+
+{$PUBLY_DOMAIN} {
+	tls internal
+
+	request_body {
+		max_size 260MB
+	}
+
+	@publy_app {
+		path /p/* /socket.io /socket.io/* /engine.io /engine.io/*
+	}
+
+	handle @publy_app {
+		reverse_proxy web:3000 {
+			flush_interval -1
+			transport http {
+				read_timeout 0
+				write_timeout 0
+				dial_timeout 10s
+			}
+		}
+	}
+
+	handle {
+		encode zstd gzip
+		reverse_proxy web:3000 {
+			flush_interval -1
+			transport http {
+				read_timeout 0
+				write_timeout 0
+				dial_timeout 10s
+			}
+		}
+	}
+}

@@ -2,26 +2,31 @@
  * Project controller.
  *
  * Read models for the dashboard, plus PATCH for Share Page publish metadata.
- * Deployment lifecycle mutations still flow through upload / orchestrate / manage.
+ * Queries are scoped to the authenticated session user.
  */
 import type { Request, Response } from 'express';
+import { currentUserContext } from '../identity/current-user.context';
 import {
   projectRegistry,
   type ProjectMetadataPatch,
 } from '../services/project-registry.service';
 
 /** GET /projects */
-export function listProjects(_req: Request, res: Response): void {
+export async function listProjects(_req: Request, res: Response): Promise<void> {
+  const user = currentUserContext.getCurrentUser();
   res.status(200).json({
     success: true,
-    projects: projectRegistry.list(),
+    projects: projectRegistry.listForUser(user.id),
   });
 }
 
 /** GET /projects/:projectId */
-export function getProject(req: Request, res: Response): void {
+export async function getProject(req: Request, res: Response): Promise<void> {
   const projectId = readProjectId(req);
-  const project = projectId ? projectRegistry.get(projectId) : undefined;
+  const user = currentUserContext.getCurrentUser();
+  const project = projectId
+    ? projectRegistry.getForUser(projectId, user.id)
+    : undefined;
 
   if (!project) {
     res.status(404).json({
@@ -38,9 +43,15 @@ export function getProject(req: Request, res: Response): void {
 }
 
 /** GET /projects/:projectId/deployments — history, newest number first. */
-export function listProjectDeployments(req: Request, res: Response): void {
+export async function listProjectDeployments(
+  req: Request,
+  res: Response,
+): Promise<void> {
   const projectId = readProjectId(req);
-  const project = projectId ? projectRegistry.get(projectId) : undefined;
+  const user = currentUserContext.getCurrentUser();
+  const project = projectId
+    ? projectRegistry.getForUser(projectId, user.id)
+    : undefined;
 
   if (!project || !projectId) {
     res.status(404).json({
@@ -61,10 +72,14 @@ export function listProjectDeployments(req: Request, res: Response): void {
  * PATCH /projects/:projectId
  * Updates Share Page publish metadata (title, description, icon, cover, author).
  */
-export function updateProjectMetadata(req: Request, res: Response): void {
+export async function updateProjectMetadata(
+  req: Request,
+  res: Response,
+): Promise<void> {
   const projectId = readProjectId(req);
+  const user = currentUserContext.getCurrentUser();
 
-  if (!projectId || !projectRegistry.get(projectId)) {
+  if (!projectId || !projectRegistry.getForUser(projectId, user.id)) {
     res.status(404).json({
       success: false,
       error: `Project "${projectId ?? ''}" not found.`,
@@ -83,8 +98,8 @@ export function updateProjectMetadata(req: Request, res: Response): void {
     return;
   }
 
-  projectRegistry.updateMetadata(projectId, patch);
-  const project = projectRegistry.get(projectId);
+  await projectRegistry.updateMetadata(projectId, patch);
+  const project = projectRegistry.getForUser(projectId, user.id);
 
   res.status(200).json({
     success: true,

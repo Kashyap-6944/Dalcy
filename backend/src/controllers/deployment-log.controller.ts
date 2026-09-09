@@ -1,6 +1,6 @@
 import type { Request, Response } from 'express';
+import { getOwnedDeployment } from '../identity/authorization.service';
 import { deploymentLog } from '../services/deployment-log.service';
-import { deploymentRegistry } from '../services/deployment-registry.service';
 
 export function listDeploymentLogs(req: Request, res: Response): void {
   const rawDeploymentId = req.params.deploymentId;
@@ -16,10 +16,16 @@ export function listDeploymentLogs(req: Request, res: Response): void {
     return;
   }
 
-  // The response stays a bare array for backward compatibility; the name is
-  // added per entry as an additive field.
-  const applicationName =
-    deploymentRegistry.get(deploymentId)?.applicationName ?? null;
+  const deployment = getOwnedDeployment(deploymentId);
+  if (!deployment) {
+    res.status(404).json({
+      success: false,
+      error: `Deployment "${deploymentId}" not found.`,
+    });
+    return;
+  }
+
+  const applicationName = deployment.applicationName ?? null;
 
   res
     .status(200)
