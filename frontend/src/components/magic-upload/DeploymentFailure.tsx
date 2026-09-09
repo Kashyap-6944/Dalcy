@@ -12,10 +12,14 @@ import {
   stageStates,
 } from "@/lib/progress-stages";
 import type { DeploymentActivity } from "@/types/activity";
-import type { DeploymentStatus } from "@/types/deployment";
+import type {
+  DeploymentFailureInfo,
+  DeploymentStatus,
+} from "@/types/deployment";
 
 interface DeploymentFailureProps {
   reason?: string | null;
+  failure?: DeploymentFailureInfo | null;
   deploymentId?: string | null;
   status?: DeploymentStatus | null;
   activities?: DeploymentActivity[];
@@ -24,6 +28,7 @@ interface DeploymentFailureProps {
 
 export function DeploymentFailure({
   reason,
+  failure,
   deploymentId,
   status,
   activities = [],
@@ -35,7 +40,11 @@ export function DeploymentFailure({
     activities,
   });
   const states = stageStates(activeIndex, true);
-  const message = humanizeDeploymentError(reason);
+  const title = failure?.title ?? "Your application could not go live";
+  const explanation =
+    failure?.explanation ?? humanizeDeploymentError(reason);
+  const hint = failure?.hint;
+  const stage = failure?.stage;
 
   return (
     <motion.div
@@ -50,11 +59,21 @@ export function DeploymentFailure({
           <XCircle className="h-7 w-7 text-red-300" />
         </div>
         <h1 className="text-2xl font-semibold tracking-tight text-zinc-50 md:text-3xl">
-          Deployment Failed
+          {title}
         </h1>
+        {stage && (
+          <p className="mt-2 text-xs font-medium uppercase tracking-[0.16em] text-zinc-500">
+            {stage}
+          </p>
+        )}
         <p className="mx-auto mt-3 max-w-md text-sm leading-relaxed text-zinc-400">
-          {message}
+          {explanation}
         </p>
+        {hint && (
+          <p className="mx-auto mt-3 max-w-md text-sm leading-relaxed text-zinc-500">
+            {hint}
+          </p>
+        )}
       </div>
 
       <div className="mb-8">
@@ -64,13 +83,13 @@ export function DeploymentFailure({
       <div className="flex justify-center">
         <Button size="lg" onClick={onRetry}>
           <RotateCcw className="h-4 w-4" />
-          Retry Upload
+          Publish again
         </Button>
       </div>
 
       {deploymentId && (
         <div className="mt-10 text-left">
-          <ExpandableSection title="Logs" defaultOpen>
+          <ExpandableSection title="View build logs">
             <DeploymentLogs deploymentId={deploymentId} />
           </ExpandableSection>
         </div>

@@ -10,21 +10,24 @@ import { duration, easeOut, transition } from "@/lib/publishing-motion";
 interface PublishingHeaderProps {
   applicationName?: string | null;
   fileName?: string | null;
+  headline: string;
   activeIndex: number;
   etaMs: number | null;
   failed?: boolean;
+  queued?: boolean;
 }
 
 export function PublishingHeader({
   applicationName,
   fileName,
+  headline,
   activeIndex,
   etaMs,
   failed = false,
+  queued = false,
 }: PublishingHeaderProps) {
   const label = applicationName || fileName || "your application";
-  const currentStage = PUBLISHING_STAGES[activeIndex] ?? "Publishing";
-  const etaLabel = failed ? null : formatEta(etaMs);
+  const etaLabel = failed ? null : queued ? "Waiting in queue" : formatEta(etaMs);
   const progress = Math.min(
     100,
     Math.round(
@@ -55,7 +58,7 @@ export function PublishingHeader({
       <div className="relative mt-3 h-5 overflow-hidden">
         <AnimatePresence mode="wait">
           <motion.p
-            key={failed ? "failed" : currentStage}
+            key={failed ? "failed" : headline}
             initial={{ opacity: 0, y: 6 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -4 }}
@@ -64,7 +67,7 @@ export function PublishingHeader({
           >
             {failed
               ? "Your previous live version is unchanged."
-              : `${currentStage} · software going live`}
+              : `${headline} · software going live`}
           </motion.p>
         </AnimatePresence>
       </div>

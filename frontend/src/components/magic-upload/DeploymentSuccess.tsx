@@ -206,7 +206,7 @@ export function DeploymentSuccess({
         variants={item}
         className="mt-2 text-2xl font-semibold tracking-tight text-zinc-100 md:text-3xl"
       >
-        Ready to share
+        Your app is live.
       </motion.h1>
 
       <motion.p
@@ -229,9 +229,9 @@ export function DeploymentSuccess({
             transition={transition.fast}
             className="group relative mx-auto block max-w-full rounded-3xl border border-white/[0.1] bg-gradient-to-b from-white/[0.05] to-white/[0.015] px-5 py-7 shadow-[0_0_80px_-36px_rgba(91,141,239,0.55)] md:px-8 md:py-9"
           >
-            <span className="mb-3 block text-[11px] font-medium uppercase tracking-[0.18em] text-zinc-600">
-              Share link
-            </span>
+          <span className="mb-3 block text-[11px] font-medium uppercase tracking-[0.18em] text-zinc-600">
+            Live link
+          </span>
             <span className="block break-all font-mono text-xl leading-snug tracking-tight text-[#7aa5f5] transition-colors duration-200 group-hover:text-[#9bbcff] md:text-2xl lg:text-[1.65rem]">
               {shareUrl}
             </span>
@@ -256,7 +256,7 @@ export function DeploymentSuccess({
           <FeedbackLabel
             active={opened}
             idleIcon={<ExternalLink className="h-4 w-4" />}
-            idleLabel="Open"
+            idleLabel="Open application"
             activeIcon={<Check className="h-4 w-4 text-[#3dd68c]" />}
             activeLabel="Opened"
           />
@@ -271,7 +271,7 @@ export function DeploymentSuccess({
           <FeedbackLabel
             active={copied}
             idleIcon={<Copy className="h-4 w-4" />}
-            idleLabel="Copy"
+            idleLabel="Copy link"
             activeIcon={<Check className="h-4 w-4 text-[#3dd68c]" />}
             activeLabel="Copied"
           />
@@ -319,9 +319,12 @@ export function DeploymentSuccess({
           <LayoutDashboard className="h-3.5 w-3.5" />
           Dashboard
         </Button>
+        <Button href={`/deploy/${deployment.deploymentId}`} variant="ghost" size="sm">
+          View deployment
+        </Button>
         <Button variant="ghost" size="sm" onClick={onUploadAnother}>
           <RotateCcw className="h-3.5 w-3.5" />
-          Publish another
+          Publish another version
         </Button>
       </motion.div>
 
@@ -341,6 +344,8 @@ export function DeploymentSuccess({
                 ["Build", runtime.buildCommand],
                 ["Start", runtime.startCommand],
                 ["Health Check", runtime.healthCheck],
+                ["Memory", runtime.memoryLimit],
+                ["CPU", runtime.cpuLimit],
               ].map(([label, value]) => (
                 <div
                   key={String(label)}

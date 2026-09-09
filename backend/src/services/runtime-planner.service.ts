@@ -46,6 +46,11 @@ export type RuntimePlanInput = Pick<
   | 'port'
   | 'asgiEntrypoint'
   | 'asgiDiscoveryError'
+  | 'structure'
+  | 'applicationDirectory'
+  | 'frontendDirectory'
+  | 'backendDirectory'
+  | 'discoveryError'
 > & {
   confidence?: AnalysisConfidence;
 };
@@ -68,6 +73,19 @@ export type RuntimePlan = {
   packageManagerVersionSource: PackageManagerVersionSource;
   packageManagerProvisioning: PackageManagerProvisioning;
   provisionCommands: string[];
+  /** Handlebars template under templates/docker/ (default from runtime). */
+  dockerfileTemplate?: string;
+  /** Multi-stage SPA frontend build (flask-spa). */
+  spaFrontend?: {
+    directory: string;
+    packageManager: PackageManager;
+    installCommand: string;
+    buildCommand: string;
+    outputDirectory: string;
+    /** Rewrite hardcoded localhost API base URLs inside the image only. */
+    rewriteLocalApiBaseUrl: boolean;
+  };
+  backendDirectory?: string;
 };
 
 /**
@@ -106,6 +124,14 @@ export class RuntimePlannerService {
         level: 'INFO',
         message: `Planning runtime for ${metadata.framework}.`,
       });
+      if (metadata.structure && metadata.structure.layout !== 'root') {
+        deploymentLog.write({
+          deploymentId,
+          source: 'PLANNER',
+          level: 'INFO',
+          message: formatPlannerStructureLog(metadata),
+        });
+      }
       if (metadata.framework === 'fastapi') {
         deploymentLog.write({
           deploymentId,
@@ -120,6 +146,11 @@ export class RuntimePlannerService {
           ].join('\n'),
         });
       }
+    }
+
+    if (metadata.discoveryError?.trim()) {
+      writePlannerWarning(deploymentId, metadata.discoveryError.trim());
+      return null;
     }
 
     if (
@@ -147,7 +178,9 @@ export class RuntimePlannerService {
     const strategy = FRAMEWORK_STRATEGIES[metadata.framework];
     let result: RuntimePlan | null = null;
 
-    if (strategy) {
+    if (metadata.framework === 'flask-spa') {
+      result = buildFlaskSpaPlan(metadata, provision);
+    } else if (strategy) {
       result = buildPlanFromStrategy(metadata, strategy, provision);
     } else if (canPlanGenericNode(metadata)) {
       result = buildGenericNodePlan(metadata, provision);
@@ -185,6 +218,20 @@ export class RuntimePlannerService {
           source: 'PLANNER',
           level: 'INFO',
           message: `Generating FastAPI runtime using ${metadata.asgiEntrypoint}`,
+        });
+      }
+      if (metadata.framework === 'flask-spa') {
+        deploymentLog.write({
+          deploymentId,
+          source: 'PLANNER',
+          level: 'INFO',
+          message: [
+            'Deployment strategy:',
+            'Build frontend production assets, then run Flask serving API + static SPA',
+            `Frontend: ${metadata.frontendDirectory}`,
+            `Backend: ${metadata.backendDirectory}`,
+            'Public port: 5000 (single container)',
+          ].join('\n'),
         });
       }
       deploymentLog.write({
@@ -227,6 +274,12 @@ const FRAMEWORK_STRATEGIES: Partial<Record<ProjectFramework, FrameworkPlanStrate
     healthCheck: '/',
   },
   'react-vite': {
+    runtime: 'node',
+    baseImage: 'node:22-alpine',
+    outputDirectory: 'dist',
+    healthCheck: '/',
+  },
+  'vue-cli': {
     runtime: 'node',
     baseImage: 'node:22-alpine',
     outputDirectory: 'dist',
@@ -278,6 +331,81 @@ const FRAMEWORK_STRATEGIES: Partial<Record<ProjectFramework, FrameworkPlanStrate
   },
 };
 
+function resolveWorkingDirectory(_metadata: RuntimePlanInput): string {
+  // Keep /app so `COPY . .` maps the archive root correctly. Nested apps use
+  // prefixed install/build/start commands (or flask-spa multi-stage paths).
+  return '/app';
+}
+
+function buildFlaskSpaPlan(
+  metadata: RuntimePlanInput,
+  _provision: NodePackageManagerProvision,
+): RuntimePlan | null {
+  const frontendDir = metadata.frontendDirectory?.trim();
+  const backendDir = metadata.backendDirectory?.trim();
+  if (!frontendDir || !backendDir) {
+    return null;
+  }
+
+  const frontendApp = metadata.structure?.applications.find(
+    (app) => app.directory === frontendDir,
+  );
+  const fePm =
+    frontendApp?.packageManager && frontendApp.packageManager !== 'unknown'
+      ? frontendApp.packageManager
+      : 'npm';
+
+  // Prefer install over ci so missing lockfiles still build.
+  const feInstall =
+    fePm === 'pnpm'
+      ? 'pnpm install'
+      : fePm === 'yarn'
+        ? 'yarn install'
+        : 'npm install';
+
+  // Build runs inside the frontend stage WORKDIR — no --prefix.
+  const feBuild =
+    fePm === 'pnpm'
+      ? 'pnpm build'
+      : fePm === 'yarn'
+        ? 'yarn build'
+        : 'npm run build';
+
+  const port = metadata.port > 0 ? metadata.port : 5000;
+
+  return {
+    runtime: 'python',
+    baseImage: 'python:3.12-slim',
+    workingDirectory: '/app',
+    installCommand: `pip install --no-cache-dir -r ${backendDir}/requirements.txt`,
+    buildCommand: '',
+    startCommand: 'python /app/publy_flask_spa.py',
+    exposedPort: port,
+    outputDirectory: `${backendDir}/static`,
+    healthCheck: '/',
+    environment: {
+      PORT: String(port),
+      // Redis/Celery optional — Hospital Management falls back without REDIS_URL.
+    },
+    confidence: metadata.confidence ?? 'high',
+    dockerfileTemplate: 'python-spa.hbs',
+    spaFrontend: {
+      directory: frontendDir,
+      packageManager: fePm,
+      installCommand: feInstall,
+      buildCommand: feBuild,
+      outputDirectory: 'dist',
+      rewriteLocalApiBaseUrl: true,
+    },
+    backendDirectory: backendDir,
+    packageManager: 'pip',
+    packageManagerVersion: null,
+    packageManagerVersionSource: 'none',
+    packageManagerProvisioning: 'none',
+    provisionCommands: [],
+  };
+}
+
 function buildPlanFromStrategy(
   metadata: RuntimePlanInput,
   strategy: FrameworkPlanStrategy,
@@ -304,7 +432,7 @@ function buildPlanFromStrategy(
   return {
     runtime: strategy.runtime,
     baseImage: strategy.baseImage,
-    workingDirectory: '/app',
+    workingDirectory: resolveWorkingDirectory(metadata),
     installCommand,
     buildCommand,
     startCommand: metadata.startCommand,
@@ -353,7 +481,7 @@ function buildGenericNodePlan(
   return {
     runtime: 'node',
     baseImage: 'node:22-alpine',
-    workingDirectory: '/app',
+    workingDirectory: resolveWorkingDirectory(metadata),
     installCommand,
     buildCommand: metadata.buildCommand?.trim() ?? '',
     startCommand,
@@ -371,6 +499,10 @@ function buildGenericNodePlan(
  * Prefer this over a bare "unknown framework".
  */
 export function describePlanFailure(metadata: RuntimePlanInput): string {
+  if (metadata.discoveryError?.trim()) {
+    return metadata.discoveryError.trim();
+  }
+
   if (metadata.framework === 'fastapi') {
     return describeFastapiEntrypointFailure(metadata);
   }
@@ -383,14 +515,28 @@ export function describePlanFailure(metadata: RuntimePlanInput): string {
     `  Package manager: ${metadata.packageManager}`,
     `  Framework: ${metadata.framework}`,
     `  Runtime: ${metadata.runtime}`,
+  ];
+
+  if (metadata.structure?.applications?.length) {
+    lines.push('');
+    lines.push('Application candidates:');
+    for (const app of metadata.structure.applications) {
+      lines.push(
+        `  - ${app.directory}/ — ${app.framework} (${app.language}, ${app.packageManager})`,
+      );
+    }
+  }
+
+  lines.push(
     '',
     'Publy looked for:',
-    '  - a recognized framework (Next.js, React/Vite, Express, NestJS, Fastify, FastAPI, Flask)',
+    '  - a recognized framework (Next.js, React/Vite, Vue CLI, Express, NestJS, Fastify, FastAPI, Flask)',
+    '  - conventional nested apps in frontend/, backend/, client/, server/, api/, app/',
     '  - package.json scripts.start or a runnable main entry (for generic Node)',
     '  - package.json scripts.preview (for generic static/Vite preview)',
     '  - requirements.txt / pyproject.toml with a supported Python framework',
     '',
-  ];
+  );
 
   const missing: string[] = [];
   if (!metadata.startCommand?.trim()) {
@@ -422,7 +568,44 @@ export function describePlanFailure(metadata: RuntimePlanInput): string {
     'Smallest fix: add a package.json "start" script Publy can run in Docker,',
   );
   lines.push('for example: "start": "node server.js"');
+  lines.push(
+    'Or place the app under a conventional folder (frontend/, backend/, app/).',
+  );
 
+  return lines.join('\n');
+}
+
+function formatPlannerStructureLog(metadata: RuntimePlanInput): string {
+  const apps = metadata.structure?.applications ?? [];
+  const lines = ['Detected nested application structure:'];
+  for (const app of apps) {
+    const label =
+      app.role === 'frontend'
+        ? 'Frontend'
+        : app.role === 'backend'
+          ? 'Backend'
+          : 'Application';
+    lines.push('');
+    lines.push(`${label}:`);
+    lines.push(`- directory: ${app.directory}`);
+    lines.push(`- framework: ${app.framework}`);
+    lines.push(`- package manager: ${app.packageManager}`);
+  }
+  lines.push('');
+  lines.push('Deployment strategy:');
+  if (metadata.framework === 'flask-spa') {
+    lines.push(
+      'Single container — build SPA to static assets; Flask serves API + frontend',
+    );
+  } else if (metadata.framework === 'express-vite') {
+    lines.push('Single container — build SPA; Node API serves the app');
+  } else if (metadata.structure?.layout === 'nested-single') {
+    lines.push(
+      `Nested single app in ${metadata.applicationDirectory}/ (${metadata.framework})`,
+    );
+  } else {
+    lines.push(String(metadata.framework));
+  }
   return lines.join('\n');
 }
 

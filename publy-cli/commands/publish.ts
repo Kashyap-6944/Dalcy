@@ -7,6 +7,7 @@
 import process from 'node:process';
 import type { Command } from 'commander';
 import { getApiErrorMessage, publyApi } from '../services/api.js';
+import { readStoredToken } from '../services/credentials.js';
 import {
   ApplicationNameError,
   resolveApplicationName,
@@ -35,6 +36,12 @@ export function registerPublishCommand(program: Command): void {
       'Application name (lowercase letters, numbers, hyphens; 3-50 chars)',
     )
     .action(async (options: { name?: string }) => {
+      if (!readStoredToken()) {
+        printError('Not logged in. Run `publy login` first.');
+        process.exitCode = 1;
+        return;
+      }
+
       const commandStartedAt = Date.now();
       const projectDirectory = process.cwd();
       let applicationName;
@@ -96,7 +103,8 @@ export function registerPublishCommand(program: Command): void {
         try {
           const polling = pollUntilRunning(
             uploaded.deploymentId,
-            (status) => deploymentSpinner.update(status),
+            (status, deployment) =>
+              deploymentSpinner.update(status, { queued: deployment.queued }),
             abortController.signal,
           );
           const deploymentRequest = publyApi
@@ -115,7 +123,8 @@ export function registerPublishCommand(program: Command): void {
 
           const slug =
             deployment.applicationName ?? applicationName.name;
-          const publicUrl = buildPublicAppUrl(slug);
+          const publicUrl =
+            deployment.publicUrl ?? (slug ? buildPublicAppUrl(slug) : '');
 
           printDetails([
             ['Public URL', publicUrl],
@@ -133,7 +142,9 @@ export function registerPublishCommand(program: Command): void {
         } catch (error) {
           abortController.abort();
           await logTailer;
-          deploymentSpinner.fail('Deployment failed');
+          deploymentSpinner.fail(
+            error instanceof Error ? error.message.split('\n')[0] : 'Publish failed',
+          );
           throw error;
         }
       } catch (error) {

@@ -9,6 +9,9 @@ import { PublishingHeader } from "@/components/publishing/PublishingHeader";
 import { PublishingTimeline } from "@/components/publishing/PublishingTimeline";
 import {
   estimateRemainingMs,
+  isBuildQueued,
+  latestMeaningfulProgress,
+  progressHeadline,
   publishingStageStates,
   resolvePublishingStageIndex,
 } from "@/lib/publishing-stages";
@@ -20,6 +23,7 @@ import type { DeploymentStatus } from "@/types/deployment";
 interface PublishingExperienceProps {
   applicationName?: string | null;
   fileName?: string | null;
+  framework?: string | null;
   status?: DeploymentStatus | null;
   activities?: DeploymentActivity[];
   logs?: DeploymentLog[];
@@ -36,6 +40,7 @@ interface PublishingExperienceProps {
 export function PublishingExperience({
   applicationName,
   fileName,
+  framework,
   status,
   activities = [],
   logs = [],
@@ -52,9 +57,14 @@ export function PublishingExperience({
   const states = publishingStageStates(activeIndex, failed);
   const etaMs =
     failed || buildComplete ? null : estimateRemainingMs(activeIndex);
-  const latestLog = [...logs]
-    .reverse()
-    .find((log) => log.message.trim())?.message;
+  const queued = isBuildQueued(activities);
+  const headline = progressHeadline({
+    failed,
+    queued,
+    framework,
+    activeIndex,
+  });
+  const progressLine = latestMeaningfulProgress(activities, logs);
 
   return (
     <div className="relative min-h-screen overflow-hidden bg-[var(--bg)]">
@@ -122,9 +132,11 @@ export function PublishingExperience({
           <PublishingHeader
             applicationName={applicationName}
             fileName={fileName}
+            headline={headline}
             activeIndex={activeIndex}
             etaMs={etaMs}
             failed={failed}
+            queued={queued}
           />
 
           <motion.div
@@ -133,15 +145,19 @@ export function PublishingExperience({
             transition={{ ...transition.slow, delay: 0.05 }}
             className="rounded-3xl border border-white/[0.07] bg-white/[0.02] px-5 py-7 shadow-[0_0_80px_-40px_rgba(91,141,239,0.55)] backdrop-blur-sm md:px-8"
           >
+            <p className="mb-5 text-[11px] font-medium uppercase tracking-[0.18em] text-zinc-500">
+              Deployment progress
+            </p>
             <PublishingTimeline states={states} />
             <PublishingBuildLogs
               logs={logs}
               frozen={buildComplete || failed}
               complete={buildComplete}
+              summary={queued ? "Queued — waiting for build capacity" : progressLine}
             />
           </motion.div>
 
-          <PublishingFooter detail={buildComplete ? null : latestLog ?? null} />
+          <PublishingFooter detail={buildComplete ? null : progressLine} />
         </motion.div>
       </main>
     </div>

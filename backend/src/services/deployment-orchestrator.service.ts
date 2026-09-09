@@ -9,6 +9,11 @@
  * plug into `PIPELINE_STAGES` without changing existing stage services.
  */
 import path from 'node:path';
+import { env } from '../config/env';
+import { classifyDeploymentFailure } from '../deployments/failure-model';
+import type { PublicDeploymentFailure } from '../deployments/failure-model';
+import { cleanupDeploymentArtifacts } from './artifact-cleanup.service';
+import { buildQueue } from './build-queue.service';
 import { containerRunner } from './container-runner.service';
 import { deploymentActivity } from './deployment-activity.service';
 import { deploymentLog } from './deployment-log.service';
@@ -18,6 +23,7 @@ import { dockerfileGenerator } from './dockerfile-generator.service';
 import { deploymentRegistry } from './deployment-registry.service';
 import { projectAnalyzer, type ProjectAnalysis } from './project-analyzer.service';
 import { projectRegistry } from './project-registry.service';
+import { resolveRuntimeHttpOrigin } from './runtime-target';
 import { runtimePlanner, type RuntimePlan } from './runtime-planner.service';
 import { getDeployment } from './upload.service';
 
@@ -61,6 +67,7 @@ export type DeploymentFailure = {
   deploymentId: string;
   failedStage: DeploymentStage | 'lookup';
   error: string;
+  failure: PublicDeploymentFailure;
   logs: string[];
   duration: number;
 };
@@ -79,6 +86,7 @@ export class DeploymentOrchestratorService {
     const logs: string[] = [];
     const id = deploymentId.trim();
     let currentStage: DeploymentStage | 'lookup' = 'lookup';
+    let buildSlotHeld = false;
 
     const log = (message: string) => {
       const line = `[Deployment ${id}] ${message}`;
@@ -95,13 +103,13 @@ export class DeploymentOrchestratorService {
 
     try {
       if (!id) {
-        return fail(id, 'lookup', 'deploymentId is required.', logs, startedAt);
+        return await fail(id, 'lookup', 'deploymentId is required.', logs, startedAt);
       }
 
       const deployment = getDeployment(id);
 
       if (!deployment) {
-        return fail(
+        return await fail(
           id,
           'lookup',
           `Deployment "${id}" not found. Upload a project first.`,
@@ -111,7 +119,7 @@ export class DeploymentOrchestratorService {
       }
 
       if (!deploymentRegistry.get(id)) {
-        deploymentRegistry.create({ deploymentId: id, status: 'UPLOADED' });
+        await deploymentRegistry.create({ deploymentId: id, status: 'UPLOADED' });
       }
 
       // --- 1. Analyze -------------------------------------------------------
@@ -128,10 +136,10 @@ export class DeploymentOrchestratorService {
       try {
         analysis = await projectAnalyzer.analyze(deployment.projectPath, id);
       } catch (error) {
-        return fail(id, 'analyze', toErrorMessage(error), logs, startedAt);
+        return await fail(id, 'analyze', toErrorMessage(error), logs, startedAt);
       }
 
-      deploymentRegistry.update(id, {
+      await deploymentRegistry.update(id, {
         status: 'ANALYZED',
         framework: analysis.framework,
         runtime: analysis.runtime,
@@ -160,7 +168,7 @@ export class DeploymentOrchestratorService {
       const runtimePlan = runtimePlanner.plan(analysis, id);
 
       if (!runtimePlan) {
-        return fail(
+        return await fail(
           id,
           'runtime-plan',
           runtimePlanner.describeFailure(analysis),
@@ -169,8 +177,25 @@ export class DeploymentOrchestratorService {
         );
       }
 
-      deploymentRegistry.update(id, {
+      await deploymentRegistry.update(id, {
         status: 'PLANNED',
+        runtimeSnapshot: {
+          baseImage: runtimePlan.baseImage,
+          installCommand: runtimePlan.installCommand,
+          buildCommand: runtimePlan.buildCommand,
+          startCommand: runtimePlan.startCommand,
+          exposedPort: runtimePlan.exposedPort,
+          healthCheck: runtimePlan.healthCheck,
+          packageManager: runtimePlan.packageManager,
+          packageManagerVersion: runtimePlan.packageManagerVersion,
+          packageManagerProvisioning: runtimePlan.packageManagerProvisioning,
+          memoryLimit: env.runtimeMemoryLimit,
+          cpuLimit: env.runtimeCpuLimit,
+          environment: {
+            ...runtimePlan.environment,
+            ...deployment.environment,
+          },
+        },
       });
       deploymentActivity.record({
         deploymentId: id,
@@ -201,7 +226,7 @@ export class DeploymentOrchestratorService {
         const generated = await dockerfileGenerator.generate(runtimePlan, id);
         dockerfilePath = generated.dockerfilePath;
       } catch (error) {
-        return fail(id, 'dockerfile', toErrorMessage(error), logs, startedAt);
+        return await fail(id, 'dockerfile', toErrorMessage(error), logs, startedAt);
       }
       deploymentActivity.record({
         deploymentId: id,
@@ -212,6 +237,18 @@ export class DeploymentOrchestratorService {
 
       // --- 4. Image build ---------------------------------------------------
       currentStage = 'docker-build';
+      const queued = buildQueue.isSaturated();
+      if (queued) {
+        log('Waiting for available build capacity');
+        deploymentActivity.record({
+          deploymentId: id,
+          stage: 'BUILD_QUEUED',
+          level: 'INFO',
+          message: 'Queued. Waiting for available build capacity.',
+        });
+      }
+      await buildQueue.acquire();
+      buildSlotHeld = true;
       log('Building Image');
       deploymentActivity.record({
         deploymentId: id,
@@ -219,7 +256,7 @@ export class DeploymentOrchestratorService {
         level: 'INFO',
         message: 'Docker image build started',
       });
-      deploymentRegistry.update(id, {
+      await deploymentRegistry.update(id, {
         status: 'BUILDING',
       });
       try {
@@ -230,7 +267,7 @@ export class DeploymentOrchestratorService {
           priorSanitization: deployment.contextSanitization,
         });
       } catch (error) {
-        return fail(
+        return await fail(
           id,
           'docker-build',
           toErrorMessage(error),
@@ -248,11 +285,12 @@ export class DeploymentOrchestratorService {
         packageManagerVersion: runtimePlan.packageManagerVersion,
         packageManagerProvisioning: runtimePlan.packageManagerProvisioning,
         provisionCommands: runtimePlan.provisionCommands,
+        timeoutMs: env.buildTimeoutSeconds * 1000,
       });
 
       if (!buildResult.success) {
         logs.push(...buildResult.logs);
-        return fail(id, 'docker-build', buildResult.error, logs, startedAt);
+        return await fail(id, 'docker-build', buildResult.error, logs, startedAt);
       }
 
       logs.push(...buildResult.logs);
@@ -274,7 +312,7 @@ export class DeploymentOrchestratorService {
         },
       });
 
-      deploymentRegistry.update(id, {
+      await deploymentRegistry.update(id, {
         imageName: image.imageName,
         imageId: image.imageId,
       });
@@ -301,7 +339,7 @@ export class DeploymentOrchestratorService {
 
       if (!runResult.success) {
         logs.push(...runResult.logs);
-        return fail(id, 'container-run', runResult.error, logs, startedAt);
+        return await fail(id, 'container-run', runResult.error, logs, startedAt);
       }
 
       logs.push(...runResult.logs);
@@ -317,12 +355,16 @@ export class DeploymentOrchestratorService {
         },
       });
 
-      deploymentRegistry.update(id, {
+      await deploymentRegistry.update(id, {
         status: 'RUNNING',
         containerId: runResult.containerId,
         containerName: runResult.containerName,
         hostPort: runResult.hostPort,
-        url: `http://localhost:${runResult.hostPort}`,
+        url: resolveRuntimeHttpOrigin({
+          containerName: runResult.containerName,
+          hostPort: runResult.hostPort,
+          containerPort: runResult.containerPort,
+        }),
         startedAt: runResult.startedAt,
         completedAt: new Date().toISOString(),
       });
@@ -331,7 +373,7 @@ export class DeploymentOrchestratorService {
       // Failed deploys never call this, so the previous live version remains.
       const projectId = registryRecord?.projectId;
       if (projectId) {
-        projectRegistry.setLatestSuccessfulDeployment(projectId, id);
+        await projectRegistry.setLatestSuccessfulDeployment(projectId, id);
       }
 
       const shareProject = projectId ? projectRegistry.get(projectId) : undefined;
@@ -344,7 +386,7 @@ export class DeploymentOrchestratorService {
         message: 'Deployment completed',
         metadata: {
           durationMs: Date.now() - startedAt,
-          url: `http://localhost:${runResult.hostPort}`,
+          url: shareProject?.publicUrl ?? null,
           shareUrl: shareProject?.shareUrl ?? null,
           shareSlug: shareProject?.shareSlug ?? null,
         },
@@ -369,7 +411,11 @@ export class DeploymentOrchestratorService {
       };
     } catch (error) {
       // Last-resort catch — never throw to Express.
-      return fail(id, currentStage, toErrorMessage(error), logs, startedAt);
+      return await fail(id, currentStage, toErrorMessage(error), logs, startedAt);
+    } finally {
+      if (buildSlotHeld) {
+        buildQueue.release();
+      }
     }
   }
 }
@@ -377,15 +423,17 @@ export class DeploymentOrchestratorService {
 /** Shared singleton used by the deploy HTTP controller. */
 export const deploymentOrchestrator = new DeploymentOrchestratorService();
 
-function fail(
+async function fail(
   deploymentId: string,
   failedStage: DeploymentStage | 'lookup',
   error: string,
   logs: string[],
   startedAt: number,
-): DeploymentFailure {
+): Promise<DeploymentFailure> {
+  const failure = classifyDeploymentFailure({ failedStage, error });
+
   if (deploymentRegistry.get(deploymentId)) {
-    deploymentRegistry.update(deploymentId, {
+    await deploymentRegistry.update(deploymentId, {
       status: 'FAILED',
       completedAt: new Date().toISOString(),
     });
@@ -402,8 +450,22 @@ function fail(
       deploymentId,
       stage: 'FAILED',
       level: 'ERROR',
-      message: error,
-      metadata: { failedStage },
+      message: failure.explanation,
+      metadata: {
+        failedStage,
+        code: failure.code,
+        hint: failure.hint,
+        title: failure.title,
+        technical: error,
+      },
+    });
+    const removeImage =
+      failedStage === 'docker-build' || failedStage === 'container-run';
+    await cleanupDeploymentArtifacts({
+      deploymentId,
+      removeImage,
+      removeContainer: failedStage === 'container-run',
+      removeWorkspace: false,
     });
   }
 
@@ -411,7 +473,8 @@ function fail(
     success: false,
     deploymentId,
     failedStage,
-    error,
+    error: failure.explanation,
+    failure,
     logs,
     duration: Date.now() - startedAt,
   };
@@ -429,6 +492,10 @@ function formatFramework(framework: string): string {
       return 'React (Vite)';
     case 'express-vite':
       return 'Express + Vite';
+    case 'flask-spa':
+      return 'Flask + SPA';
+    case 'vue-cli':
+      return 'Vue CLI';
     default:
       return framework.charAt(0).toUpperCase() + framework.slice(1);
   }

@@ -19,6 +19,7 @@ export function getConfig(): CliConfig {
       '',
     ),
     publicAppBaseUrl: (
+      process.env.PUBLY_PUBLIC_URL ??
       process.env.PUBLIC_APP_BASE_URL ??
       process.env.PUBLIC_SHARE_BASE_URL ??
       'http://localhost:3000'

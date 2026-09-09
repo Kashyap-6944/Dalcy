@@ -13,6 +13,7 @@ Dalcy/
 ├── backend/    # Express deployment API and Docker orchestration
 ├── frontend/   # Next.js dashboard
 ├── publy-cli/  # publish and deployment management commands
+├── docs/       # local + production operations
 └── server/     # legacy demo server; not used by the deployment workflow
 ```
 
@@ -22,6 +23,7 @@ Dalcy/
 - npm
 - pnpm
 - Docker Desktop with the Linux container engine running
+- PostgreSQL 16 (provided by `docker compose` in this repo)
 
 Verify the tools before setup:
 
@@ -63,15 +65,53 @@ If global linking is unavailable, use the direct CLI command shown below.
 
 ## Start Publy manually
 
-Keep the backend running for the entire session. Its deployment registry,
-activities, and logs are currently stored in memory.
+Projects, deployments, activity, and stored logs persist in PostgreSQL.
+Docker reconciliation restores runtime reality after a backend restart.
 
-### Terminal 1: Docker Desktop
+### Terminal 1: Docker Desktop + PostgreSQL
 
 Start Docker Desktop and verify:
 
 ```powershell
 docker version
+```
+
+Then start the local database from the repo root:
+
+```powershell
+cd C:\path\to\Dalcy
+docker compose up -d postgres
+```
+
+Copy `backend/.env.example` to `backend/.env` if needed. The default is:
+
+```
+DATABASE_URL=postgresql://publy:publy@127.0.0.1:5432/publy
+FRONTEND_ORIGIN=http://localhost:3000
+SESSION_SECRET=dev-only-session-secret-change-me
+```
+
+Open `/signup` to create an account, then `/dashboard`. CLI publishing requires `publy login`.
+
+The first administrator is assigned explicitly. Sign up as that person, then
+either set `ADMIN_BOOTSTRAP_EMAIL` in `backend/.env` to that exact email and
+restart the API, or run:
+
+```powershell
+pnpm --prefix backend grant-admin -- you@example.com
+```
+
+Both are safe to repeat. They never create accounts or promote anyone else.
+Admin UI is at `/admin` and is hidden from normal users.
+
+Authentication uses HTTP-only session cookies (browser) or
+`publy login` / `PUBLY_SESSION_TOKEN` (CLI). Set `SESSION_SECRET` in
+production. The Next.js `/api/publy` proxy forwards cookies to the API.
+
+Run migrations once (also runs automatically when the API starts):
+
+```powershell
+pnpm --prefix backend migrate
 ```
 
 ### Terminal 2: Backend
@@ -85,8 +125,10 @@ The API starts at `http://localhost:4000`. Verify it in another terminal:
 
 ```powershell
 curl.exe http://localhost:4000/health
-curl.exe http://localhost:4000/deployments
 ```
+
+`GET /deployments` and other account APIs require a session. Without a cookie
+they return `401 UNAUTHENTICATED`.
 
 Do not start the legacy `server/` project because it can also claim port 4000.
 
@@ -119,6 +161,7 @@ cd C:\path\to\your\application
 npm install
 
 $env:PUBLY_API_URL = "http://localhost:4000"
+publy login --email you@example.com --password your-password
 publy publish
 ```
 
@@ -154,7 +197,15 @@ deployment.
 
 ## CLI management
 
+The CLI talks to the backend directly (not through the Next.js cookie proxy).
+Sign in first. The session token is stored in `~/.publy/credentials.json`
+or `PUBLY_SESSION_TOKEN`.
+
 ```powershell
+publy signup
+publy login
+publy whoami
+publy logout
 publy deployments
 publy status <deploymentId>
 publy stop <deploymentId>
@@ -176,13 +227,16 @@ publy delete <deploymentId>
 10. Restart it and confirm it returns to `RUNNING`.
 11. Delete it and confirm the row disappears.
 
-You can inspect the read APIs directly:
+You can inspect the read APIs with a session cookie from `/auth/login`:
 
 ```powershell
-curl.exe http://localhost:4000/deployments
-curl.exe http://localhost:4000/deploy/<deploymentId>
-curl.exe http://localhost:4000/api/v1/deploy/<deploymentId>/activity
-curl.exe http://localhost:4000/api/v1/deploy/<deploymentId>/logs
+curl.exe -c cookies.txt -b cookies.txt -H "Content-Type: application/json" `
+  -d "{\"email\":\"you@example.com\",\"password\":\"your-password\"}" `
+  http://localhost:4000/auth/login
+curl.exe -b cookies.txt http://localhost:4000/deployments
+curl.exe -b cookies.txt http://localhost:4000/deploy/<deploymentId>
+curl.exe -b cookies.txt http://localhost:4000/api/v1/deploy/<deploymentId>/activity
+curl.exe -b cookies.txt http://localhost:4000/api/v1/deploy/<deploymentId>/logs
 ```
 
 ## Automated smoke test (dogfooding)
@@ -222,14 +276,39 @@ pnpm build
 
 ## Configuration
 
-- Backend port: set `PORT`; default is `4000`.
-- CLI API URL: set `PUBLY_API_URL`; default is `http://localhost:4000`.
-- Frontend proxy target: set `PUBLY_API_ORIGIN`; default is
-  `http://localhost:4000`.
-- Direct browser API base: optionally set
-  `NEXT_PUBLIC_DEPLOYMENT_API_BASE_URL`.
+See [docs/operations.md](docs/operations.md) for local vs production topology, volumes, health checks, and reverse-proxy expectations.
+
+- `PUBLY_ENV` — `development` (default) or `production`.
+- Backend port: `PORT` (default `4000`).
+- Database: `DATABASE_URL` (required to start the API).
+- Session secret: `SESSION_SECRET` (required in production).
+- Public origin: `PUBLY_PUBLIC_URL` or `PUBLIC_APP_BASE_URL` (required in production; never localhost there). Canonical project URLs are `{origin}/p/<slug>`.
+- Browser CORS: `FRONTEND_ORIGIN` (comma-separated; never `*`).
+- Storage root: `PUBLY_STORAGE_PATH` (uploads + generated Dockerfiles). Defaults to the process working directory.
+- Runtime network: `PUBLY_RUNTIME_NETWORK` (default `publy-runtime`).
+- CLI: `PUBLY_API_URL` (API), `PUBLY_PUBLIC_URL` (share origin). Optional `PUBLY_SESSION_TOKEN`.
+- Frontend proxy: `PUBLY_API_ORIGIN` (default `http://localhost:4000`).
+- Frontend public origin: `NEXT_PUBLIC_SITE_URL`.
 
 Restart the relevant process after changing environment variables.
+
+Local Postgres is started with `docker compose up -d postgres` and is bound to `127.0.0.1:5432` only. Production: `docker compose --env-file .env.production -f docker-compose.prod.yml up --build -d` (Caddy publishes 80/443 only). See [docs/production.md](docs/production.md).
+
+## Authentication
+
+Browser sessions use an HTTP-only `publy_session` cookie. The Next.js
+`/api/publy` proxy forwards `Cookie` and `Set-Cookie`, so the browser never
+stores a token in `localStorage`.
+
+CLI sessions use the same server-side session row, sent as
+`Authorization: Bearer <token>`. Anonymous publish is rejected.
+
+`/p/<slug>` and `/share/<slug>` stay public. Authentication protects the
+dashboard and account APIs, not published applications.
+
+New accounts start on the Free plan. Limits are enforced on the backend
+before extract/build. Public plan catalog: `GET /plans`. Signed-in usage:
+`GET /account/usage`. The product page is `/pricing`.
 
 ## Troubleshooting
 
@@ -251,11 +330,17 @@ npm install
 
 ### Backend restarts and existing containers
 
-On startup the backend reconciles with Docker: existing `publy-*` containers
-are adopted back into the registry (status, port, and — for containers created
-after labels were introduced — application name), and their host ports are
-re-reserved. Activity timelines and deployment logs are still process-local
-and reset on restart.
+PostgreSQL is the source of truth for users, projects, deployments, activity,
+and stored logs. On startup the backend:
+
+1. Loads domain history from PostgreSQL
+2. Reserves host ports already used by RUNNING deployments
+3. Reconciles live `publy-*` containers (confirm known, adopt unknown)
+
+Activity and logs are retained (logs keep the newest 2,000 lines per
+deployment). Uploaded trees live under `PUBLY_STORAGE_PATH` (`uploads/{id}/project`
+by default) and survive process restart when that path is a mounted volume.
+A deploy still needs the extracted tree on disk from the matching upload.
 
 ### Dashboard cannot reach the API
 

@@ -4,18 +4,11 @@ import { SharePageView } from "@/components/share/SharePageView";
 import { resolveShareAssetUrl } from "@/lib/share-assets";
 import { fetchShareServer } from "@/lib/share-server";
 import { resolveShareUrl } from "@/lib/share-url";
+import { siteOrigin } from "@/lib/site-origin";
 
 type PageProps = {
   params: Promise<{ project: string }>;
 };
-
-function siteOrigin(): string {
-  return (
-    process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ||
-    process.env.PUBLIC_APP_BASE_URL?.replace(/\/$/, "") ||
-    "http://localhost:3000"
-  );
-}
 
 export async function generateMetadata({
   params,

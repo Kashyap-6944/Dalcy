@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { AlertCircle, RefreshCw } from "lucide-react";
 import { getApiErrorMessage } from "@/api/deploymentApi";
 import { DeploymentDetailsDrawer } from "@/components/dashboard/DeploymentDetailsDrawer";
@@ -8,6 +9,8 @@ import { DeploymentHistoryDrawer } from "@/components/dashboard/DeploymentHistor
 import { EmptyState } from "@/components/dashboard/EmptyState";
 import { LoadingState } from "@/components/dashboard/LoadingState";
 import { ProjectList } from "@/components/dashboard/ProjectList";
+import { UsageSummary } from "@/components/dashboard/UsageSummary";
+import { UserMenu } from "@/components/dashboard/UserMenu";
 import {
   useDeleteDeployment,
   useRestartDeployment,
@@ -78,12 +81,12 @@ export default function Dashboard() {
       <main className="relative z-10 mx-auto max-w-[1440px] px-5 py-8 sm:px-8 lg:px-12">
         <header className="mb-8 flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
           <div>
-            <div className="mb-3 flex items-center gap-2.5">
+            <Link href="/" className="mb-3 flex items-center gap-2.5">
               <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-[#5b8def] to-[#3d6fd4] text-sm font-bold text-white">
                 P
               </div>
               <span className="text-sm font-semibold text-zinc-300">Publy</span>
-            </div>
+            </Link>
             <h1 className="text-2xl font-semibold tracking-tight text-zinc-50 sm:text-3xl">
               Publy Dashboard
             </h1>
@@ -98,19 +101,36 @@ export default function Dashboard() {
               </span>
             </p>
           </div>
-          <button
-            onClick={() => projectsQuery.refetch()}
-            disabled={projectsQuery.isFetching}
-            className="inline-flex h-10 items-center justify-center gap-2 self-start rounded-lg border border-white/[0.1] bg-white/[0.04] px-4 text-sm font-medium text-zinc-300 transition-colors hover:border-white/[0.16] hover:bg-white/[0.07] disabled:opacity-50 sm:self-auto"
-          >
-            <RefreshCw
-              className={`h-4 w-4 ${
-                projectsQuery.isFetching ? "animate-spin" : ""
-              }`}
-            />
-            Refresh
-          </button>
+          <div className="flex flex-wrap items-center gap-3 self-start sm:self-auto">
+            <Link
+              href="/pricing"
+              className="inline-flex h-10 items-center justify-center rounded-lg border border-white/[0.1] px-4 text-sm font-medium text-zinc-300 hover:bg-white/[0.05]"
+            >
+              Plans
+            </Link>
+            <Link
+              href="/publish"
+              className="inline-flex h-10 items-center justify-center rounded-lg bg-white px-4 text-sm font-medium text-zinc-950 transition-colors hover:bg-zinc-100"
+            >
+              Publish
+            </Link>
+            <UserMenu />
+            <button
+              onClick={() => projectsQuery.refetch()}
+              disabled={projectsQuery.isFetching}
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-white/[0.1] bg-white/[0.04] px-4 text-sm font-medium text-zinc-300 transition-colors hover:border-white/[0.16] hover:bg-white/[0.07] disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-4 w-4 ${
+                  projectsQuery.isFetching ? "animate-spin" : ""
+                }`}
+              />
+              Refresh
+            </button>
+          </div>
         </header>
+
+        <UsageSummary />
 
         {actionError && (
           <div className="mb-5 flex items-center gap-2 rounded-lg border border-red-400/15 bg-red-400/[0.06] px-4 py-3 text-sm text-red-300">

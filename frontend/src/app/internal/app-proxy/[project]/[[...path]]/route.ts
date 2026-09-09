@@ -3,6 +3,7 @@
  *
  * HTML/JS path rewriting so Vite SPAs route under /p/<slug>/.
  * ALWAYS sanitize fetch() response headers — see proxy-fetch-headers.ts.
+ * ALWAYS rewrite Location/Refresh so server redirects stay under /p/<slug>/.
  */
 import type { NextRequest } from "next/server";
 import {
@@ -10,22 +11,18 @@ import {
   sanitizeFetchProxyResponseHeaders,
 } from "@/lib/proxy-fetch-headers";
 import {
+  applyPublicPathResponseHeaders,
   isHtmlContentType,
   isJavaScriptContentType,
   rewriteHtmlForPublicPath,
   rewriteJsAssetPaths,
 } from "@/lib/proxy-html-rewrite";
+import { apiOrigin } from "@/lib/api-origin";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 300;
 
-function apiOrigin(): string {
-  return (process.env.PUBLY_API_ORIGIN ?? "http://localhost:4000").replace(
-    /\/$/,
-    "",
-  );
-}
 
 type RouteContext = {
   params: Promise<{ project: string; path?: string[] }>;
@@ -68,7 +65,11 @@ async function proxyToApp(
       redirect: "manual",
     });
 
-    const responseHeaders = sanitizeFetchProxyResponseHeaders(upstream.headers);
+    const responseHeaders = applyPublicPathResponseHeaders(
+      sanitizeFetchProxyResponseHeaders(upstream.headers),
+      slug,
+      request.nextUrl.origin,
+    );
     const contentType = upstream.headers.get("content-type");
 
     if (method !== "HEAD" && isHtmlContentType(contentType)) {

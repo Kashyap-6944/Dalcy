@@ -14,6 +14,8 @@ backend/
 │   ├── server.ts                   # Process entrypoint (binds PORT)
 │   ├── config/
 │   │   └── env.ts                  # Typed environment loading
+│   ├── db/                         # PostgreSQL pool, migrations, repositories
+│   ├── identity/                   # Current user (seeded local user today)
 │   ├── routes/
 │   │   ├── health.route.ts         # GET /health
 │   │   ├── upload.route.ts         # POST /upload
@@ -54,10 +56,15 @@ backend/
 Prerequisites: Node.js 20+ and [pnpm](https://pnpm.io).
 
 ```bash
+# From the repo root: start PostgreSQL
+docker compose up -d postgres
+
 cd backend
 pnpm install
 cp .env.example .env
+pnpm migrate
 pnpm dev
+# then open http://localhost:3000/signup
 ```
 
 API listens on `http://localhost:4000` by default.
@@ -65,7 +72,8 @@ API listens on `http://localhost:4000` by default.
 ### Health
 
 ```bash
-curl http://localhost:4000/health
+curl http://localhost:4000/health   # process liveness
+curl http://localhost:4000/ready    # PostgreSQL reachable (503 if not)
 ```
 
 ### Upload a ZIP
@@ -113,7 +121,8 @@ Expected `201` response:
 
 ### Deploy
 
-After a successful upload (same API process, in-memory deployment registry):
+After a successful upload (same API process — the extracted project must
+still be on disk):
 
 ```bash
 curl -X POST http://localhost:4000/deploy/{deploymentId}
@@ -141,18 +150,42 @@ curl -X POST http://localhost:4000/deploy/{deploymentId}/restart
 curl -X DELETE http://localhost:4000/deploy/{deploymentId}
 ```
 
-The registry is in memory for this milestone, so records reset when the API
-process restarts.
+Project and deployment records persist in PostgreSQL. A backend restart
+reloads history and reconciles running Docker containers.
 
 ## Available Scripts
 
 | Script       | Description                                      |
 | ------------ | ------------------------------------------------ |
-| `pnpm dev`   | Start the API with hot reload (`tsx watch`)      |
-| `pnpm build` | Compile TypeScript to `dist/`                    |
-| `pnpm start` | Run the compiled server (`node dist/server.js`)  |
-| `pnpm lint`  | Run ESLint                                       |
-| `pnpm format`| Format sources with Prettier                     |
+| `pnpm dev`     | Start the API with hot reload (`tsx watch`)      |
+| `pnpm migrate` | Apply PostgreSQL migrations and seed catalog  |
+| `pnpm grant-admin` | Promote one existing user to ADMIN (`-- email`) |
+| `pnpm build`   | Compile TypeScript to `dist/`                    |
+| `pnpm start`   | Run the compiled server (`node dist/server.js`)  |
+| `pnpm lint`    | Run ESLint                                       |
+| `pnpm format`  | Format sources with Prettier                     |
+
+## Administrators
+
+Roles are `USER` (default) and `ADMIN`. Existing accounts migrate to `USER`.
+Admin APIs live at `/admin` and `/api/v1/admin`. Reads cover the whole
+platform. Writes are limited to upgrade requests, plan changes, and
+deployment stop/restart. Each write is audited.
+
+Assign the first admin by signing up, then either:
+
+```bash
+# backend/.env — promote this exact existing email on boot
+ADMIN_BOOTSTRAP_EMAIL=you@example.com
+```
+
+or:
+
+```bash
+pnpm grant-admin -- you@example.com
+```
+
+Neither creates users. Repeating them is a no-op if the account is already ADMIN.
 
 ## Design Notes
 

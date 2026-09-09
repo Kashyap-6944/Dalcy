@@ -2,17 +2,15 @@ import type { DeploymentActivity } from "@/types/activity";
 import type { DeploymentLog } from "@/types/deployment-log";
 import type { DeploymentStatus } from "@/types/deployment";
 
-/** Sprint 1 Publishing Experience stages — shown live while Publy publishes. */
+/** User-facing publish stages mapped from real registry + activity events. */
 export const PUBLISHING_STAGES = [
-  "Upload",
-  "Framework Detection",
-  "Runtime Planning",
-  "Dockerfile Generation",
-  "Dependency Installation",
-  "Docker Build",
-  "Container Start",
-  "HTTP Health Check",
-  "Published",
+  "Upload received",
+  "Project analyzed",
+  "Preparing runtime",
+  "Building application",
+  "Starting application",
+  "Checking health",
+  "Publishing link",
 ] as const;
 
 export type PublishingStageId = (typeof PUBLISHING_STAGES)[number];
@@ -23,47 +21,41 @@ export type PublishingStageState =
   | "complete"
   | "failed";
 
-/** Typical stage durations (ms) for ETA — tuned to local Docker publishes. */
 const STAGE_ETA_MS: number[] = [
-  3_000, // Upload
-  2_000, // Framework Detection
-  1_500, // Runtime Planning
-  1_500, // Dockerfile Generation
-  25_000, // Dependency Installation
-  45_000, // Docker Build
-  4_000, // Container Start
-  8_000, // HTTP Health Check
-  0, // Published
+  3_000,
+  2_000,
+  3_000,
+  70_000,
+  4_000,
+  8_000,
+  0,
 ];
 
-/**
- * Activity → active stage index.
- * *_COMPLETED / success events advance the pointer to the next stage.
- */
 const ACTIVITY_STAGE_INDEX: Record<string, number> = {
   UPLOAD_STARTED: 0,
-  UPLOAD_COMPLETED: 1,
+  UPLOAD_COMPLETED: 0,
   PROJECT_ANALYSIS_STARTED: 1,
-  PROJECT_ANALYZED: 2,
+  PROJECT_ANALYZED: 1,
   RUNTIME_PLANNING_STARTED: 2,
-  RUNTIME_PLANNED: 3,
-  DOCKERFILE_GENERATION_STARTED: 3,
-  DOCKERFILE_GENERATED: 4,
-  DOCKER_BUILD_STARTED: 4,
-  DOCKER_BUILD_COMPLETED: 6,
-  CONTAINER_STARTING: 6,
-  CONTAINER_RUNNING: 7,
-  HEALTH_CHECK_PASSED: 8,
-  DEPLOYMENT_COMPLETED: 8,
+  RUNTIME_PLANNED: 2,
+  DOCKERFILE_GENERATION_STARTED: 2,
+  DOCKERFILE_GENERATED: 2,
+  BUILD_QUEUED: 3,
+  DOCKER_BUILD_STARTED: 3,
+  DOCKER_BUILD_COMPLETED: 4,
+  CONTAINER_STARTING: 4,
+  CONTAINER_RUNNING: 5,
+  HEALTH_CHECK_PASSED: 5,
+  DEPLOYMENT_COMPLETED: 6,
 };
 
 const STATUS_STAGE_INDEX: Record<DeploymentStatus, number> = {
   UPLOADED: 0,
   ANALYZED: 1,
-  PLANNED: 3,
-  BUILDING: 4,
-  RUNNING: 8,
-  STOPPED: 8,
+  PLANNED: 2,
+  BUILDING: 3,
+  RUNNING: 6,
+  STOPPED: 6,
   FAILED: -1,
   DELETED: -1,
 };
@@ -77,12 +69,7 @@ export function resolvePublishingStageIndex(input: {
   if (input.phase === "uploading") return 0;
   if (input.phase === "complete") return PUBLISHING_STAGES.length - 1;
 
-  let index = resolveFromSignals(input.status, input.activities);
-
-  // Split Docker build into install → image build using live DOCKER logs.
-  if (index === 4 && looksLikeImageBuild(input.logs)) {
-    index = 5;
-  }
+  const index = resolveFromSignals(input.status, input.activities);
 
   if (input.phase === "failed") {
     return Math.max(0, index);
@@ -111,22 +98,76 @@ function resolveFromSignals(
   return index;
 }
 
-function looksLikeImageBuild(logs?: DeploymentLog[]): boolean {
-  if (!logs?.length) return false;
+export function isBuildQueued(activities?: DeploymentActivity[]): boolean {
+  const latest = [...(activities ?? [])].reverse()[0];
+  return latest?.stage === "BUILD_QUEUED";
+}
 
-  const dockerLines = logs.filter((log) => log.source === "DOCKER");
-  if (dockerLines.length < 4) return false;
+export function progressHeadline(input: {
+  failed?: boolean;
+  queued?: boolean;
+  framework?: string | null;
+  activeIndex: number;
+}): string {
+  if (input.failed) {
+    return "Publishing interrupted";
+  }
+  if (input.queued) {
+    return "Waiting for available build capacity";
+  }
+  if (input.activeIndex === 1 && input.framework) {
+    return `Framework detected: ${frameworkLabel(input.framework)}`;
+  }
+  return PUBLISHING_STAGES[input.activeIndex] ?? "Publishing";
+}
 
-  return dockerLines.some((log) => {
-    const message = log.message.toLowerCase();
-    return (
-      message.includes("exporting to image") ||
-      message.includes("writing image") ||
-      message.includes("naming to") ||
-      message.includes("done") ||
-      (message.includes("step ") && dockerLines.length >= 8)
+function frameworkLabel(framework: string): string {
+  const labels: Record<string, string> = {
+    nextjs: "Next.js",
+    "react-vite": "React + Vite",
+    "express-vite": "Express + Vite",
+    express: "Express",
+    nestjs: "NestJS",
+    fastify: "Fastify",
+    fastapi: "FastAPI",
+    flask: "Flask",
+    "flask-spa": "Flask + SPA",
+    "vue-cli": "Vue",
+  };
+  return labels[framework] ?? framework;
+}
+
+export function latestMeaningfulProgress(
+  activities: DeploymentActivity[] = [],
+  logs: DeploymentLog[] = [],
+): string | null {
+  const queued = [...activities].reverse().find((item) => item.stage === "BUILD_QUEUED");
+  if (queued && !activities.some((item) => item.stage === "DOCKER_BUILD_STARTED")) {
+    return "Waiting for available build capacity";
+  }
+
+  const system = [...logs]
+    .reverse()
+    .find(
+      (log) =>
+        (log.source === "SYSTEM" || log.level === "SUCCESS" || log.level === "ERROR") &&
+        log.message.trim() &&
+        !log.message.toLowerCase().includes("session_secret") &&
+        !log.message.toLowerCase().includes("password="),
     );
-  });
+  if (system) {
+    return clipProgress(system.message);
+  }
+
+  const docker = [...logs]
+    .reverse()
+    .find((log) => /step \d+|exporting|naming to|built successfully/i.test(log.message));
+  return docker ? clipProgress(docker.message) : null;
+}
+
+function clipProgress(value: string): string {
+  const cleaned = value.replace(/^\[Deployment [^\]]+\]\s*/, "").trim();
+  return cleaned.length > 96 ? `${cleaned.slice(0, 93)}…` : cleaned;
 }
 
 export function publishingStageStates(
@@ -146,15 +187,11 @@ export function publishingStageStates(
   });
 }
 
-/**
- * Rough ETA from remaining stages. Returns null when finished or unknown.
- */
 export function estimateRemainingMs(activeIndex: number): number | null {
   if (activeIndex >= PUBLISHING_STAGES.length - 1) return null;
 
   let total = 0;
   for (let i = activeIndex; i < STAGE_ETA_MS.length - 1; i += 1) {
-    // Assume the active stage is ~40% done on average.
     total += i === activeIndex ? STAGE_ETA_MS[i] * 0.6 : STAGE_ETA_MS[i];
   }
 

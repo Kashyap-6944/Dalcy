@@ -14,8 +14,10 @@ import {
   PortAllocatorError,
   type PortAllocatorService,
 } from './port-allocator.service';
+import { env } from '../config/env';
 import { deploymentLog } from './deployment-log.service';
 import type { RuntimePlan } from './runtime-planner.service';
+import { resolveRuntimeHttpOrigin } from './runtime-target';
 
 export type ContainerRunInput = {
   deploymentId: string;
@@ -147,6 +149,13 @@ export class ContainerRunnerService {
       labels['publy.deployment-number'] = String(input.deploymentNumber);
     }
 
+    deploymentLog.write({
+      deploymentId,
+      source: 'CONTAINER',
+      level: 'INFO',
+      message: `Runtime limits memory=${env.runtimeMemoryLimit} cpus=${env.runtimeCpuLimit}.`,
+    });
+
     const result = await this.docker.runContainer({
       containerName,
       imageName: input.imageName,
@@ -154,6 +163,8 @@ export class ContainerRunnerService {
       containerPort,
       environment,
       labels,
+      memoryLimit: env.runtimeMemoryLimit,
+      cpuLimit: env.runtimeCpuLimit,
     });
     logs.push(...result.logs);
     writeCommandLogs(deploymentId, 'CONTAINER', result.logs);
@@ -219,7 +230,11 @@ export class ContainerRunnerService {
     // actually answers HTTP on its published port before declaring RUNNING.
     const probe = await this.probeHttpHealth(
       deploymentId,
-      hostPort,
+      {
+        containerName,
+        hostPort,
+        containerPort: input.plan.exposedPort,
+      },
       input.plan.healthCheck,
     );
 
@@ -274,13 +289,25 @@ export class ContainerRunnerService {
    */
   private async probeHttpHealth(
     deploymentId: string,
-    hostPort: number,
+    target: {
+      containerName: string;
+      hostPort: number;
+      containerPort: number;
+    },
     healthCheckPath: string,
   ): Promise<{ healthy: boolean; detail: string }> {
     const targetPath = healthCheckPath.startsWith('/')
       ? healthCheckPath
       : `/${healthCheckPath}`;
-    const url = `http://127.0.0.1:${hostPort}${targetPath}`;
+    const origin = resolveRuntimeHttpOrigin({
+      containerName: target.containerName,
+      hostPort: target.hostPort,
+      containerPort: target.containerPort,
+    });
+    if (!origin) {
+      return { healthy: false, detail: 'no runtime origin' };
+    }
+    const url = `${origin}${targetPath}`;
     const deadline = Date.now() + 30_000;
     let lastFailure = 'no response';
 

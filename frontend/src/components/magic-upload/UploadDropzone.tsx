@@ -78,7 +78,7 @@ export function UploadDropzone({
           Publish your software in seconds.
         </h1>
         <p className="mx-auto mt-4 max-w-md text-base text-zinc-400 md:text-lg">
-          Drag & drop a ZIP file.
+          Upload a ZIP containing your project.
           <br />
           Publy handles everything else.
         </p>

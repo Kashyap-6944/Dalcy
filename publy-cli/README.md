@@ -14,17 +14,28 @@ pnpm link --global
 The `publy` command then becomes available globally:
 
 ```bash
+publy login --email you@example.com --password secret
+publy whoami
 publy publish
 publy publish --name invoice-api
 publy deployments
+publy logout
 publy status <deploymentId>
 publy stop <deploymentId>
 publy restart <deploymentId>
 publy delete <deploymentId>
 ```
 
-The API defaults to `http://localhost:4000`. Override it without changing the
-CLI:
+The API defaults to `http://localhost:4000`. On a production host, use the
+HTTPS origin through Caddy and the Next.js proxy:
+
+```bash
+PUBLY_API_URL=https://publy.example.com/api/publy
+PUBLY_PUBLIC_URL=https://publy.example.com
+publy deployments
+```
+
+Locally:
 
 ```bash
 PUBLY_API_URL=https://api.example.com publy deployments

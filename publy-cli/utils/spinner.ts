@@ -8,9 +8,9 @@ import type { DeploymentStatus } from '../services/api.js';
 
 const DEPLOYMENT_STAGES = [
   'Analyzing project',
-  'Planning runtime',
-  'Building Docker image',
-  'Starting container',
+  'Preparing runtime',
+  'Building application',
+  'Starting application',
 ] as const;
 
 export function startSpinner(text: string): Ora {
@@ -26,9 +26,16 @@ export class DeploymentSpinner {
     return this.activeStage;
   }
 
-  update(status: DeploymentStatus): void {
-    const target = statusToStage(status);
+  update(status: DeploymentStatus, extras?: { queued?: boolean }): void {
+    if (extras?.queued) {
+      if (this.activeStage < 2) {
+        this.update('BUILDING');
+      }
+      this.setDetail('Waiting for available build capacity');
+      return;
+    }
 
+    const target = statusToStage(status);
     if (target === null || target <= this.activeStage) {
       return;
     }

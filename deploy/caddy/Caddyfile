@@ -1,0 +1,49 @@
+# Production Caddyfile — Let's Encrypt on a public DNS hostname.
+#
+# Site address is {$PUBLY_DOMAIN} (host only, no scheme).
+# Automatic HTTP → HTTPS redirect and ACME HTTP-01 on :80.
+#
+# reverse_proxy forwards WebSocket Upgrade. flush_interval -1 avoids
+# buffering ZIP uploads and /p/<slug> application streams.
+# Do not gzip /p/* — compression would re-buffer those streams.
+
+{
+	email {$CADDY_EMAIL}
+}
+
+{$PUBLY_DOMAIN} {
+	request_body {
+		max_size 260MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	}
+
+	@publy_app {
+		path /p/* /socket.io /socket.io/* /engine.io /engine.io/*
+	}
+
+	handle @publy_app {
+		reverse_proxy web:3000 {
+			flush_interval -1
+			transport http {
+				read_timeout 0
+				write_timeout 0
+				dial_timeout 10s
+			}
+		}
+	}
+
+	handle {
+		encode zstd gzip
+		reverse_proxy web:3000 {
+			flush_interval -1
+			transport http {
+				read_timeout 0
+				write_timeout 0
+				dial_timeout 10s
+			}
+		}
+	}
+}

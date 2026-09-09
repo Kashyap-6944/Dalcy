@@ -22,18 +22,52 @@ import { isYarnBerryLockfile } from './node-package-manager.service';
 export type ProjectFramework =
   | 'nextjs'
   | 'react-vite'
+  | 'vue-cli'
   | 'express'
   | 'express-vite'
   | 'nestjs'
   | 'fastify'
   | 'fastapi'
   | 'flask'
+  | 'flask-spa'
   | 'unknown';
 
 export type ProjectLanguage = 'typescript' | 'javascript' | 'python' | 'unknown';
 export type ProjectRuntime = 'node' | 'python' | 'unknown';
 export type PackageManager = 'pnpm' | 'npm' | 'yarn' | 'bun' | 'pip' | 'unknown';
 export type AnalysisConfidence = 'high' | 'medium' | 'low';
+
+/** Conventional nested role (never inferred from examples/packages/). */
+export type NestedAppRole = 'frontend' | 'backend' | 'standalone';
+
+export type NestedApplication = {
+  directory: string;
+  role: NestedAppRole;
+  framework: ProjectFramework;
+  language: ProjectLanguage;
+  runtime: ProjectRuntime;
+  packageManager: PackageManager;
+  packageManagerField?: string | null;
+  yarnBerry?: boolean;
+  installCommand?: string;
+  buildCommand: string;
+  startCommand: string;
+  port: number;
+  confidence: AnalysisConfidence;
+  asgiEntrypoint?: string;
+  asgiDiscoveryError?: string;
+};
+
+export type ProjectStructureLayout =
+  | 'root'
+  | 'nested-single'
+  | 'frontend-backend'
+  | 'ambiguous';
+
+export type ProjectStructure = {
+  layout: ProjectStructureLayout;
+  applications: NestedApplication[];
+};
 
 /** Structured metadata describing how Publy should later build and run a project. */
 export type ProjectAnalysis = {
@@ -55,6 +89,19 @@ export type ProjectAnalysis = {
   asgiEntrypoint?: string;
   /** Why FastAPI ASGI discovery failed or was ambiguous (for planner UX). */
   asgiDiscoveryError?: string;
+  /** Nested layout metadata when apps are not at the archive root. */
+  structure?: ProjectStructure;
+  /** Relative directory of the primary app (nested-single). */
+  applicationDirectory?: string;
+  /** Relative frontend directory (frontend-backend / flask-spa). */
+  frontendDirectory?: string;
+  /** Relative backend directory (frontend-backend / flask-spa). */
+  backendDirectory?: string;
+  /**
+   * Clear explanation when conventional nested apps were found but Publy
+   * cannot safely choose a deployment target (ambiguous / unsupported pair).
+   */
+  discoveryError?: string;
 };
 
 type PackageJson = {
@@ -115,7 +162,16 @@ export class ProjectAnalyzerService {
           startCommand: '',
           port: 3000,
           confidence: 'low',
+          structure: { layout: 'root', applications: [] },
         };
+      }
+
+      // Root had no runnable manifest — try conventional nested app dirs only.
+      if (isEmptyUnknownAnalysis(analysis)) {
+        const nested = await discoverConventionalApplications(root, deploymentId);
+        if (nested) {
+          analysis = nested;
+        }
       }
 
       if (deploymentId) {
@@ -125,6 +181,22 @@ export class ProjectAnalyzerService {
           level: 'SUCCESS',
           message: `Detected ${analysis.framework} (${analysis.language}, ${analysis.packageManager}).`,
         });
+        if (analysis.structure && analysis.structure.layout !== 'root') {
+          deploymentLog.write({
+            deploymentId,
+            source: 'ANALYZER',
+            level: 'INFO',
+            message: formatNestedStructureLog(analysis),
+          });
+        }
+        if (analysis.discoveryError) {
+          deploymentLog.write({
+            deploymentId,
+            source: 'ANALYZER',
+            level: 'WARNING',
+            message: analysis.discoveryError,
+          });
+        }
         if (
           analysis.runtime === 'node' &&
           analysis.packageManager !== 'unknown'
@@ -354,11 +426,536 @@ function detectNodeFramework(deps: Record<string, string>): ProjectFramework {
     return 'react-vite';
   }
 
+  // Vue CLI (webpack) — distinct from Vite; production uses `build` → static dist.
+  if (
+    hasDependency(deps, 'vue') &&
+    (hasDependency(deps, '@vue/cli-service') ||
+      hasDependency(deps, '@vue/cli-plugin-babel'))
+  ) {
+    return 'vue-cli';
+  }
+
   return 'unknown';
 }
 
-const CLIENT_PACKAGE_DIRS = ['client', 'frontend', 'web'] as const;
-const SERVER_PACKAGE_DIRS = ['server', 'backend', 'api'] as const;
+/** High-confidence application directories only — never recursive repo walks. */
+const FRONTEND_PACKAGE_DIRS = ['frontend', 'client', 'web'] as const;
+const BACKEND_PACKAGE_DIRS = ['backend', 'server', 'api'] as const;
+const STANDALONE_PACKAGE_DIRS = ['app'] as const;
+const CLIENT_PACKAGE_DIRS = FRONTEND_PACKAGE_DIRS;
+const SERVER_PACKAGE_DIRS = BACKEND_PACKAGE_DIRS;
+
+const CONVENTIONAL_APP_DIRS = [
+  ...FRONTEND_PACKAGE_DIRS,
+  ...BACKEND_PACKAGE_DIRS,
+  ...STANDALONE_PACKAGE_DIRS,
+] as const;
+
+function isEmptyUnknownAnalysis(analysis: ProjectAnalysis): boolean {
+  return (
+    analysis.framework === 'unknown' &&
+    analysis.runtime === 'unknown' &&
+    analysis.packageManager === 'unknown' &&
+    !analysis.startCommand?.trim() &&
+    !analysis.buildCommand?.trim()
+  );
+}
+
+function isRunnableCandidate(analysis: ProjectAnalysis): boolean {
+  if (analysis.framework !== 'unknown') {
+    return true;
+  }
+  return Boolean(analysis.startCommand?.trim());
+}
+
+function isBuildableFrontend(app: NestedApplication): boolean {
+  if (app.framework === 'nextjs') {
+    // Next is its own server — not a static SPA companion for Flask/Express.
+    return false;
+  }
+  if (
+    app.framework === 'react-vite' ||
+    app.framework === 'vue-cli'
+  ) {
+    return Boolean(app.buildCommand?.trim());
+  }
+  return (
+    app.runtime === 'node' &&
+    Boolean(app.buildCommand?.trim()) &&
+    app.role === 'frontend'
+  );
+}
+
+function isRunnableBackend(app: NestedApplication): boolean {
+  if (
+    app.framework === 'flask' ||
+    app.framework === 'fastapi' ||
+    app.framework === 'express' ||
+    app.framework === 'fastify' ||
+    app.framework === 'nestjs'
+  ) {
+    return true;
+  }
+  return (
+    app.role === 'backend' &&
+    Boolean(app.startCommand?.trim()) &&
+    app.framework !== 'unknown'
+  );
+}
+
+/**
+ * Shallow scan of conventional dirs only (frontend/, backend/, …).
+ * Reuses root detection rules per candidate; never walks examples/packages/.
+ */
+async function discoverConventionalApplications(
+  root: string,
+  deploymentId?: string,
+): Promise<ProjectAnalysis | null> {
+  const found: NestedApplication[] = [];
+
+  for (const dir of CONVENTIONAL_APP_DIRS) {
+    const abs = path.join(root, dir);
+    if (!(await pathExists(abs))) {
+      continue;
+    }
+    const stats = await fs.stat(abs);
+    if (!stats.isDirectory()) {
+      continue;
+    }
+
+    const local = await analyzeAtRoot(abs, deploymentId);
+    if (!isRunnableCandidate(local)) {
+      continue;
+    }
+
+    found.push({
+      directory: dir,
+      role: roleForConventionalDir(dir),
+      framework: local.framework,
+      language: local.language,
+      runtime: local.runtime,
+      packageManager: local.packageManager,
+      packageManagerField: local.packageManagerField,
+      yarnBerry: local.yarnBerry,
+      installCommand: local.installCommand,
+      buildCommand: local.buildCommand,
+      startCommand: local.startCommand,
+      port: local.port,
+      confidence: local.confidence,
+      asgiEntrypoint: local.asgiEntrypoint,
+      asgiDiscoveryError: local.asgiDiscoveryError,
+    });
+  }
+
+  if (found.length === 0) {
+    return null;
+  }
+
+  const frontends = found.filter(
+    (app) =>
+      (FRONTEND_PACKAGE_DIRS as readonly string[]).includes(app.directory) &&
+      isBuildableFrontend(app),
+  );
+  const backends = found.filter(
+    (app) =>
+      (BACKEND_PACKAGE_DIRS as readonly string[]).includes(app.directory) &&
+      isRunnableBackend(app),
+  );
+  const standalones = found.filter(
+    (app) =>
+      (STANDALONE_PACKAGE_DIRS as readonly string[]).includes(app.directory),
+  );
+
+  // Conventional frontend + backend pair (exactly one of each).
+  if (frontends.length === 1 && backends.length === 1) {
+    const other = found.filter(
+      (app) =>
+        app.directory !== frontends[0].directory &&
+        app.directory !== backends[0].directory,
+    );
+    if (other.length > 0) {
+      return ambiguousAnalysis(found, [
+        `Found a conventional frontend/backend pair (${frontends[0].directory}/ + ${backends[0].directory}/)`,
+        `but also additional application candidate(s): ${other.map((a) => a.directory).join(', ')}.`,
+        'Publy will not guess which apps to deploy.',
+        'Smallest fix: upload only the intended application folders, or add a root package.json that orchestrates install/build/start.',
+      ].join('\n'));
+    }
+    return composeFrontendBackendPair(frontends[0], backends[0], found);
+  }
+
+  if (frontends.length > 1 || backends.length > 1) {
+    return ambiguousAnalysis(
+      found,
+      [
+        'Multiple conventional application directories look deployable:',
+        ...found.map(
+          (app) =>
+            `  - ${app.directory}/ (${app.framework}, ${app.packageManager})`,
+        ),
+        '',
+        'Publy only auto-deploys a single frontend+backend pair (e.g. frontend/ + backend/) or one nested app.',
+        'Smallest fix: remove or exclude extra app folders from the upload, or add a root orchestrator package.json.',
+      ].join('\n'),
+    );
+  }
+
+  // Exactly one nested runnable app (including app/).
+  const singles = [
+    ...frontends,
+    ...backends,
+    ...standalones.filter(isRunnableCandidateAsNested),
+  ];
+  // Prefer explicit single candidate from found when only one total.
+  if (found.length === 1) {
+    return composeNestedSingle(found[0]);
+  }
+
+  if (singles.length === 1 && frontends.length + backends.length <= 1) {
+    return composeNestedSingle(singles[0]);
+  }
+
+  return ambiguousAnalysis(
+    found,
+    [
+      'Publy found multiple nested application candidates and cannot safely choose one:',
+      ...found.map(
+        (app) =>
+          `  - ${app.directory}/ — ${app.framework} (${app.language}, ${app.packageManager})`,
+      ),
+      '',
+      'Smallest fix: upload a single conventional app folder, or a clear frontend/+backend/ pair.',
+    ].join('\n'),
+  );
+}
+
+function isRunnableCandidateAsNested(app: NestedApplication): boolean {
+  if (app.framework !== 'unknown') return true;
+  return Boolean(app.startCommand?.trim());
+}
+
+async function analyzeAtRoot(
+  absRoot: string,
+  deploymentId?: string,
+): Promise<ProjectAnalysis> {
+  const packageJson = await readPackageJson(absRoot);
+  const requirementsTxt = await readTextFile(absRoot, 'requirements.txt');
+  const hasTsconfig = await pathExists(path.join(absRoot, 'tsconfig.json'));
+  const hasPyproject = await pathExists(path.join(absRoot, 'pyproject.toml'));
+
+  if (packageJson) {
+    return analyzeNodeProject(absRoot, packageJson, hasTsconfig);
+  }
+  if (requirementsTxt !== null || hasPyproject) {
+    return analyzePythonProject(
+      absRoot,
+      requirementsTxt ?? '',
+      hasPyproject,
+      deploymentId,
+    );
+  }
+  return {
+    framework: 'unknown',
+    language: 'unknown',
+    runtime: 'unknown',
+    packageManager: 'unknown',
+    buildCommand: '',
+    startCommand: '',
+    port: 3000,
+    confidence: 'low',
+  };
+}
+
+function roleForConventionalDir(dir: string): NestedAppRole {
+  if ((FRONTEND_PACKAGE_DIRS as readonly string[]).includes(dir)) {
+    return 'frontend';
+  }
+  if ((BACKEND_PACKAGE_DIRS as readonly string[]).includes(dir)) {
+    return 'backend';
+  }
+  return 'standalone';
+}
+
+function ambiguousAnalysis(
+  applications: NestedApplication[],
+  discoveryError: string,
+): ProjectAnalysis {
+  return {
+    framework: 'unknown',
+    language: 'unknown',
+    runtime: 'unknown',
+    packageManager: 'unknown',
+    buildCommand: '',
+    startCommand: '',
+    port: 3000,
+    confidence: 'low',
+    structure: { layout: 'ambiguous', applications },
+    discoveryError,
+  };
+}
+
+function composeNestedSingle(app: NestedApplication): ProjectAnalysis {
+  let installCommand = app.installCommand || defaultInstallForApp(app);
+  let buildCommand = app.buildCommand;
+  let startCommand = app.startCommand;
+
+  if (app.packageManager === 'pip') {
+    installCommand = `pip install --no-cache-dir -r ${app.directory}/requirements.txt`;
+    if (startCommand.startsWith('flask')) {
+      startCommand = `cd ${app.directory} && flask --app app run --host=0.0.0.0 --port=${app.port || 5000}`;
+    } else if (startCommand.startsWith('uvicorn') || startCommand.startsWith('python')) {
+      startCommand = `cd ${app.directory} && ${startCommand}`;
+    }
+  } else {
+    installCommand = formatPrefixInstall(
+      app.packageManager === 'unknown' ? 'npm' : app.packageManager,
+      app.directory,
+    );
+    buildCommand =
+      prefixScriptCommand(
+        buildCommand,
+        app.directory,
+        app.packageManager === 'unknown' ? 'npm' : app.packageManager,
+      ) || buildCommand;
+    if (startCommand.startsWith('node ')) {
+      startCommand = `node ${app.directory}/${startCommand.slice('node '.length).trim()}`;
+    } else if (startCommand.startsWith('npx ')) {
+      // vue-cli serve: point at nested dist
+      startCommand = startCommand.replace(
+        ' -s dist ',
+        ` -s ${app.directory}/dist `,
+      );
+    } else {
+      startCommand =
+        prefixScriptCommand(
+          startCommand,
+          app.directory,
+          app.packageManager === 'unknown' ? 'npm' : app.packageManager,
+        ) || startCommand;
+    }
+  }
+
+  return {
+    framework: app.framework,
+    language: app.language,
+    runtime: app.runtime,
+    packageManager: app.packageManager,
+    packageManagerField: app.packageManagerField,
+    yarnBerry: app.yarnBerry,
+    installCommand,
+    buildCommand,
+    startCommand,
+    port: app.port,
+    confidence: app.confidence,
+    asgiEntrypoint: app.asgiEntrypoint,
+    asgiDiscoveryError: app.asgiDiscoveryError,
+    applicationDirectory: app.directory,
+    structure: {
+      layout: 'nested-single',
+      applications: [app],
+    },
+  };
+}
+
+function composeFrontendBackendPair(
+  frontend: NestedApplication,
+  backend: NestedApplication,
+  all: NestedApplication[],
+): ProjectAnalysis {
+  // Express/Fastify + Vite/React (or Vue-on-Vite detected as react-vite)
+  if (
+    (backend.framework === 'express' || backend.framework === 'fastify') &&
+    (frontend.framework === 'react-vite' || frontend.framework === 'vue-cli')
+  ) {
+    const install = [
+      formatPrefixInstall(backend.packageManager, backend.directory),
+      formatPrefixInstall(frontend.packageManager, frontend.directory),
+    ].join(' && ');
+    const build =
+      prefixScriptCommand(
+        frontend.buildCommand ||
+          formatRunCommand(frontend.packageManager, 'build'),
+        frontend.directory,
+        frontend.packageManager,
+      ) || formatRunCommand(frontend.packageManager, 'build');
+
+    let start = backend.startCommand;
+    if (backend.startCommand.startsWith('node ')) {
+      const entry = backend.startCommand.slice('node '.length).trim();
+      start = `node ${backend.directory}/${entry}`;
+    } else {
+      start =
+        prefixScriptCommand(
+          backend.startCommand,
+          backend.directory,
+          backend.packageManager,
+        ) || backend.startCommand;
+    }
+
+    return {
+      framework: 'express-vite',
+      language:
+        frontend.language === 'typescript' || backend.language === 'typescript'
+          ? 'typescript'
+          : frontend.language === 'javascript' ||
+              backend.language === 'javascript'
+            ? 'javascript'
+            : 'unknown',
+      runtime: 'node',
+      packageManager: backend.packageManager !== 'unknown'
+        ? backend.packageManager
+        : frontend.packageManager,
+      packageManagerField: backend.packageManagerField ?? frontend.packageManagerField,
+      yarnBerry: backend.yarnBerry ?? frontend.yarnBerry,
+      installCommand: install,
+      buildCommand: build,
+      startCommand: start,
+      port: backend.port || 3000,
+      confidence: 'high',
+      frontendDirectory: frontend.directory,
+      backendDirectory: backend.directory,
+      structure: { layout: 'frontend-backend', applications: all },
+    };
+  }
+
+  // Flask (or FastAPI) + buildable SPA → single Python container serves API + static.
+  if (
+    (backend.framework === 'flask' || backend.framework === 'fastapi') &&
+    isBuildableFrontend(frontend)
+  ) {
+    if (backend.framework === 'fastapi') {
+      return ambiguousAnalysis(all, [
+        'Detected nested FastAPI backend + SPA frontend, but Publy does not yet',
+        'auto-wire FastAPI to serve production SPA assets in one container.',
+        '',
+        `Frontend: ${frontend.directory}/ (${frontend.framework})`,
+        `Backend: ${backend.directory}/ (fastapi)`,
+        '',
+        'Smallest fix: serve the built SPA from FastAPI (StaticFiles) and upload',
+        'a single backend project, or add a root orchestrator that builds and starts both.',
+      ].join('\n'));
+    }
+
+    const feInstall = formatPrefixInstall(
+      frontend.packageManager === 'unknown' ? 'npm' : frontend.packageManager,
+      frontend.directory,
+    );
+    const feBuild =
+      prefixScriptCommand(
+        frontend.buildCommand ||
+          formatRunCommand(
+            frontend.packageManager === 'unknown' ? 'npm' : frontend.packageManager,
+            'build',
+          ),
+        frontend.directory,
+        frontend.packageManager === 'unknown' ? 'npm' : frontend.packageManager,
+      ) || `npm run build --prefix ${frontend.directory}`;
+
+    const beInstall = `pip install --no-cache-dir -r ${backend.directory}/requirements.txt`;
+
+    return {
+      framework: 'flask-spa',
+      language: 'python',
+      runtime: 'python',
+      packageManager: 'pip',
+      installCommand: `${beInstall} && ${feInstall}`,
+      buildCommand: feBuild,
+      startCommand: 'python /app/publy_flask_spa.py',
+      port: 5000,
+      confidence: 'high',
+      frontendDirectory: frontend.directory,
+      backendDirectory: backend.directory,
+      structure: { layout: 'frontend-backend', applications: all },
+    };
+  }
+
+  return ambiguousAnalysis(all, [
+    'Found conventional frontend + backend directories, but Publy could not',
+    'compose a safe single-container deployment from what was detected:',
+    '',
+    `Frontend: ${frontend.directory}/ — ${frontend.framework} (${frontend.packageManager})`,
+    `Backend: ${backend.directory}/ — ${backend.framework} (${backend.packageManager})`,
+    '',
+    'Supported pairs today:',
+    '  - Express/Fastify + Vite/React (or Vue CLI) SPA',
+    '  - Flask + buildable SPA (Vue CLI / Vite) served as static assets',
+    '',
+    'Smallest fix: align the stack with a supported pair, or add a root package.json',
+    'with install/build/start scripts Publy can run.',
+  ].join('\n'));
+}
+
+function defaultInstallForApp(app: NestedApplication): string {
+  if (app.packageManager === 'pip') {
+    return 'pip install --no-cache-dir -r requirements.txt';
+  }
+  return resolveDefaultNodeInstall(app.packageManager, false);
+}
+
+function prefixScriptCommand(
+  command: string,
+  directory: string,
+  packageManager: PackageManager,
+): string {
+  if (!command?.trim()) return '';
+  if (
+    command.includes('--prefix') ||
+    command.includes(`--dir ${directory}`) ||
+    command.includes(`--cwd ${directory}`)
+  ) {
+    return command;
+  }
+  const trimmed = command.trim();
+  // "npm run build" → "npm run build --prefix frontend"
+  const npmRun = trimmed.match(/^npm run (\S+)(.*)$/);
+  if (npmRun) {
+    return `npm run ${npmRun[1]} --prefix ${directory}${npmRun[2] ?? ''}`;
+  }
+  const pnpmRun = trimmed.match(/^pnpm (?:run )?(\S+)(.*)$/);
+  if (pnpmRun && packageManager === 'pnpm') {
+    return `pnpm --dir ${directory} ${pnpmRun[1]}${pnpmRun[2] ?? ''}`;
+  }
+  const yarnRun = trimmed.match(/^yarn (?:run )?(\S+)(.*)$/);
+  if (yarnRun && packageManager === 'yarn') {
+    return `yarn --cwd ${directory} ${yarnRun[1]}${yarnRun[2] ?? ''}`;
+  }
+  return trimmed;
+}
+
+function formatNestedStructureLog(analysis: ProjectAnalysis): string {
+  const structure = analysis.structure;
+  if (!structure) return '';
+  const lines = ['Detected nested application structure:'];
+  for (const app of structure.applications) {
+    const label =
+      app.role === 'frontend'
+        ? 'Frontend'
+        : app.role === 'backend'
+          ? 'Backend'
+          : 'Application';
+    lines.push('');
+    lines.push(`${label}:`);
+    lines.push(`- directory: ${app.directory}`);
+    lines.push(`- framework: ${app.framework}`);
+    lines.push(`- package manager: ${app.packageManager}`);
+  }
+  lines.push('');
+  lines.push('Deployment strategy:');
+  if (analysis.framework === 'flask-spa') {
+    lines.push(
+      'Single container — build SPA to static assets; Flask serves API + frontend',
+    );
+  } else if (analysis.framework === 'express-vite') {
+    lines.push('Single container — build SPA; Node API serves the app');
+  } else if (structure.layout === 'nested-single') {
+    lines.push(
+      `Nested single app in ${analysis.applicationDirectory}/ (${analysis.framework})`,
+    );
+  } else {
+    lines.push(analysis.framework);
+  }
+  return lines.join('\n');
+}
 
 /**
  * Detect Express (or Fastify) API + Vite/React UI split across common
@@ -585,6 +1182,7 @@ function resolveNodeBuildCommand(
   switch (framework) {
     case 'nextjs':
     case 'react-vite':
+    case 'vue-cli':
     case 'express-vite':
     case 'nestjs':
       return formatRunCommand(packageManager, 'build');
@@ -614,6 +1212,15 @@ async function resolveNodeStartCommand(
     const port = resolvePort('react-vite');
     return {
       startCommand: `${formatRunCommand(packageManager, 'preview')} -- --host 0.0.0.0 --port ${port}`,
+      inferred: true,
+    };
+  }
+
+  if (framework === 'vue-cli') {
+    const port = resolvePort('vue-cli');
+    // Vue CLI has no preview — serve production dist (npx at runtime).
+    return {
+      startCommand: `npx --yes serve -s dist -l tcp://0.0.0.0:${port}`,
       inferred: true,
     };
   }
@@ -670,7 +1277,7 @@ function resolvePythonStartCommand(
       return { startCommand: '', inferred: true };
     case 'flask':
       return {
-        startCommand: 'flask run --host=0.0.0.0 --port=5000',
+        startCommand: 'flask --app app run --host=0.0.0.0 --port=5000',
         inferred: true,
       };
     default:
@@ -684,6 +1291,8 @@ function resolvePort(framework: ProjectFramework): number {
       return 3000;
     case 'react-vite':
       return 5173;
+    case 'vue-cli':
+      return 3000;
     case 'express':
     case 'express-vite':
     case 'nestjs':
@@ -692,6 +1301,7 @@ function resolvePort(framework: ProjectFramework): number {
     case 'fastapi':
       return 8000;
     case 'flask':
+    case 'flask-spa':
       return 5000;
     default:
       return 3000;

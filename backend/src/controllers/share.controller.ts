@@ -9,6 +9,7 @@ import path from 'node:path';
 import type { Request, Response } from 'express';
 import { shareService } from '../services/share.service';
 import { getDeployment } from '../services/upload.service';
+import { toPublicDeployment } from '../http/public-deployment';
 
 /** GET /share/:slug */
 export function resolveShare(req: Request, res: Response): void {
@@ -35,7 +36,9 @@ export function resolveShare(req: Request, res: Response): void {
   res.status(200).json({
     success: true,
     project: resolved.project,
-    deployment: resolved.deployment,
+    deployment: resolved.deployment
+      ? toPublicDeployment(resolved.deployment)
+      : null,
     targetUrl: resolved.targetUrl,
     published: resolved.published,
   });

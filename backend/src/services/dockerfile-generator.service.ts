@@ -8,6 +8,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import Handlebars from 'handlebars';
+import { env } from '../config/env';
 import { deploymentLog } from './deployment-log.service';
 import {
   nodeCommandsNeedProvisionedBinary,
@@ -16,7 +17,6 @@ import type { RuntimePlan } from './runtime-planner.service';
 
 /** Absolute roots resolved from this file so tests work regardless of cwd. */
 const TEMPLATES_DIR = path.resolve(__dirname, '../../templates', 'docker');
-const GENERATED_ROOT = path.resolve(process.cwd(), 'generated');
 
 /** Maps planner runtime identifiers to Handlebars template filenames. */
 const RUNTIME_TEMPLATES: Record<string, string> = {
@@ -58,7 +58,8 @@ export class DockerfileGeneratorService {
    */
   async generate(plan: RuntimePlan, deploymentId: string): Promise<GenerateDockerfileResult> {
     const safeDeploymentId = assertSafeDeploymentId(deploymentId);
-    const templateName = RUNTIME_TEMPLATES[plan.runtime];
+    const templateName =
+      plan.dockerfileTemplate?.trim() || RUNTIME_TEMPLATES[plan.runtime];
     deploymentLog.write({
       deploymentId: safeDeploymentId,
       source: 'DOCKER',
@@ -82,7 +83,7 @@ export class DockerfileGeneratorService {
 
     const contents = await this.renderContents(plan);
 
-    const outputDir = path.join(GENERATED_ROOT, safeDeploymentId);
+    const outputDir = path.join(env.generatedDir, safeDeploymentId);
     const dockerfilePath = path.join(outputDir, 'Dockerfile');
 
     await fs.mkdir(outputDir, { recursive: true });
@@ -113,7 +114,9 @@ export class DockerfileGeneratorService {
 
     assertPackageManagerProvisioned(plan);
 
-    const templateName = RUNTIME_TEMPLATES[plan.runtime];
+    const templateName =
+      plan.dockerfileTemplate?.trim() ||
+      RUNTIME_TEMPLATES[plan.runtime];
     if (!templateName) {
       throw new DockerfileGeneratorError(
         `Unsupported runtime "${plan.runtime}". No Dockerfile template is registered.`,
@@ -138,6 +141,8 @@ export class DockerfileGeneratorService {
         provisionCommands,
         usesCorepack: plan.packageManagerProvisioning === 'corepack',
         cmdJson: JSON.stringify(cmdParts),
+        spaFrontend: plan.spaFrontend,
+        backendDirectory: plan.backendDirectory,
       }).trimEnd() + '\n'
     );
   }
@@ -174,13 +179,23 @@ function assertPackageManagerProvisioned(plan: RuntimePlan): void {
 
 /**
  * Splits a start command into argv tokens for Docker exec-form CMD.
- * Simple whitespace split covers pnpm/npm/yarn/uvicorn/flask defaults.
+ * Shell features (cd, &&, env assignments) are wrapped in `sh -c`.
  */
 function splitCommand(command: string): string[] {
-  const parts = command
-    .trim()
-    .split(/\s+/)
-    .filter((part) => part.length > 0);
+  const trimmed = command.trim();
+  if (!trimmed) {
+    throw new DockerfileGeneratorError('Start command is empty after parsing.');
+  }
+
+  if (
+    /\s&&\s/.test(trimmed) ||
+    /(^|[;&|])\s*cd\s/.test(trimmed) ||
+    /^[A-Za-z_][\w]*=/.test(trimmed)
+  ) {
+    return ['sh', '-c', trimmed];
+  }
+
+  const parts = trimmed.split(/\s+/).filter((part) => part.length > 0);
 
   if (parts.length === 0) {
     throw new DockerfileGeneratorError('Start command is empty after parsing.');

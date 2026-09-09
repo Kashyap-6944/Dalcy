@@ -4,6 +4,7 @@
  * Coordinates lifecycle actions against registry records and DockerClient.
  * This is intentionally separate from the deployment creation pipeline.
  */
+import { cleanupDeploymentArtifacts } from './artifact-cleanup.service';
 import { appProxyService } from './app-proxy.service';
 import { dockerClient } from './docker-client.service';
 import { deploymentLog } from './deployment-log.service';
@@ -12,6 +13,7 @@ import {
   type DeploymentRegistryRecord,
 } from './deployment-registry.service';
 import { portAllocator } from './port-allocator.service';
+import { resolveRuntimeHttpOrigin } from './runtime-target';
 
 export type DeploymentManagementSuccess = {
   success: true;
@@ -76,7 +78,7 @@ export class DeploymentManagementService {
 
     appProxyService.closeSockets(deploymentId);
 
-    const deployment = deploymentRegistry.update(deploymentId, {
+    const deployment = await deploymentRegistry.update(deploymentId, {
       status: 'STOPPED',
       completedAt: new Date().toISOString(),
     });
@@ -150,14 +152,15 @@ export class DeploymentManagementService {
       };
     }
 
-    const deployment = deploymentRegistry.update(deploymentId, {
+    const deployment = await deploymentRegistry.update(deploymentId, {
       status: 'RUNNING',
       startedAt: inspection.startedAt,
       completedAt: new Date().toISOString(),
-      url:
-        record.hostPort === null
-          ? null
-          : `http://localhost:${record.hostPort}`,
+      url: resolveRuntimeHttpOrigin({
+        containerName: record.containerName,
+        hostPort: record.hostPort,
+        containerPort: record.runtimeSnapshot?.exposedPort ?? null,
+      }),
     });
 
     writeManagementLog(deploymentId, 'SUCCESS', 'Deployment restarted.');
@@ -206,11 +209,18 @@ export class DeploymentManagementService {
 
     appProxyService.closeSockets(deploymentId);
 
-    deploymentRegistry.update(deploymentId, {
+    await cleanupDeploymentArtifacts({
+      deploymentId,
+      removeImage: true,
+      removeWorkspace: true,
+      removeContainer: false,
+    });
+
+    await deploymentRegistry.update(deploymentId, {
       status: 'DELETED',
       completedAt: new Date().toISOString(),
     });
-    deploymentRegistry.delete(deploymentId);
+    await deploymentRegistry.delete(deploymentId);
     writeManagementLog(deploymentId, 'SUCCESS', 'Deployment deleted.');
 
     return { success: true, deploymentId, logs };

@@ -15,6 +15,11 @@ import { SHARE_ACTIVE_COOKIE } from "./share-launch";
  * - Try pathname virtualization; only hide <base> from querySelector if that
  *   patch actually works, so Vue Router does not double-apply the prefix
  * - Drop crossorigin on same-origin assets (avoids opaque CORS CSS failures)
+ * - Prefix same-origin fetch/XHR (and loopback API hosts) under /p/<slug>/
+ *   so axios/fetch `/api/...` calls reach the deployed container
+ * - Rewrite Location/Refresh headers and HTML form actions so server redirects
+ *   and classic form POSTs cannot escape /p/<slug>/
+ * - Intercept location.assign/replace/href for JS navigations
  */
 
 export function publicBasePath(shareSlug: string): string {
@@ -64,6 +69,94 @@ export function toPublicPath(
   return url === "/" ? `${basePath}/` : `${basePath}${url}`;
 }
 
+function isLoopbackHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "0.0.0.0" ||
+    host === "[::1]" ||
+    host === "::1"
+  );
+}
+
+/**
+ * Rewrite an upstream Location (or similar) header so the browser stays under
+ * /p/<slug>/…. Leaves external and already-prefixed URLs alone.
+ */
+export function rewriteLocationHeader(
+  location: string,
+  shareSlug: string,
+  publicOrigin?: string,
+): string {
+  const trimmed = location.trim();
+  if (!trimmed) return location;
+  if (/^(mailto:|tel:|data:|javascript:)/i.test(trimmed)) return location;
+
+  const basePath = publicBasePath(shareSlug);
+  const origin = publicOrigin?.replace(/\/$/, "");
+
+  if (trimmed.includes("://")) {
+    try {
+      const parsed = new URL(trimmed);
+      const rest = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+      if (isLoopbackHostname(parsed.hostname)) {
+        const path = toPublicPath(rest.startsWith("/") ? rest : `/${rest}`, basePath);
+        return origin ? `${origin}${path}` : path;
+      }
+      if (origin && parsed.origin === origin) {
+        return `${parsed.origin}${toPublicPath(rest, basePath)}`;
+      }
+      return location;
+    } catch {
+      return location;
+    }
+  }
+
+  return toPublicPath(trimmed, basePath);
+}
+
+/** Rewrite `Refresh: 0;url=/login` style headers. */
+export function rewriteRefreshHeader(
+  refresh: string,
+  shareSlug: string,
+  publicOrigin?: string,
+): string {
+  return refresh.replace(
+    /(url\s*=\s*)([^;]+)/i,
+    (_match, prefix: string, rawUrl: string) => {
+      const cleaned = rawUrl.trim().replace(/^['"]|['"]$/g, "");
+      const rewritten = rewriteLocationHeader(cleaned, shareSlug, publicOrigin);
+      return `${prefix}${rewritten}`;
+    },
+  );
+}
+
+/**
+ * Apply public-path Location/Refresh rewrites onto proxied response headers.
+ */
+export function applyPublicPathResponseHeaders(
+  headers: Headers,
+  shareSlug: string,
+  publicOrigin?: string,
+): Headers {
+  const location = headers.get("location");
+  if (location) {
+    headers.set(
+      "location",
+      rewriteLocationHeader(location, shareSlug, publicOrigin),
+    );
+  }
+  const refresh = headers.get("refresh");
+  if (refresh) {
+    headers.set(
+      "refresh",
+      rewriteRefreshHeader(refresh, shareSlug, publicOrigin),
+    );
+  }
+  return headers;
+}
+
 export function rewriteHtmlForPublicPath(html: string, shareSlug: string): string {
   const slug = shareSlug.toLowerCase();
   const basePath = publicBasePath(slug);
@@ -79,8 +172,15 @@ export function rewriteHtmlForPublicPath(html: string, shareSlug: string): strin
   }
 
   next = next.replace(
-    /\b(src|href|poster)=(["'])\/(?!\/|p\/)/gi,
+    /\b(src|href|poster|action)=(["'])\/(?!\/|p\/)/gi,
     (_match, attr: string, quote: string) => `${attr}=${quote}${base}`,
+  );
+
+  // Meta refresh: 0;url=/login
+  next = next.replace(
+    /(<meta\b[^>]*http-equiv=["']?refresh["']?[^>]*content=["'])([^"']+)(["'])/gi,
+    (_match, pre: string, content: string, post: string) =>
+      `${pre}${rewriteRefreshHeader(content, slug)}${post}`,
   );
 
   // Same-origin module/style tags: crossorigin can make browsers refuse CSS/JS
@@ -117,6 +217,30 @@ function under(u){
   if(u.charAt(0)!=="/")return u;
   if(u===BASE||u.indexOf(BASE+"/")===0||u.indexOf(BASE+"?")===0||u.indexOf(BASE+"#")===0)return u;
   return BASE+(u==="/"? "/":u);
+}
+function isLoopbackHost(host){
+  if(!host)return false;
+  var h=String(host).toLowerCase();
+  return h==="localhost"||h==="127.0.0.1"||h==="0.0.0.0"||h==="[::1]"||h==="::1";
+}
+function underRequest(u){
+  if(u==null||typeof u!=="string")return u;
+  try{
+    if(u.indexOf("://")!==-1){
+      var x=new URL(u,location.href);
+      if(samePageHost(x)){
+        return x.protocol+"//"+x.host+under(x.pathname+x.search+x.hash);
+      }
+      if(isLoopbackHost(x.hostname)){
+        var loopPath=x.pathname+x.search+x.hash;
+        if(loopPath.charAt(0)!=="/")loopPath="/"+loopPath;
+        return location.protocol+"//"+location.host+under(loopPath);
+      }
+      return u;
+    }
+    if(u.charAt(0)==="/")return under(u);
+  }catch(e){}
+  return u;
 }
 function appPath(p){
   if(p===BASE||p===BASE+"/")return "/";
@@ -180,38 +304,54 @@ document.addEventListener("click",function(ev){
     if(next)a.setAttribute("href",next);
   }catch(e){}
 },true);
+document.addEventListener("submit",function(ev){
+  var form=ev.target;
+  if(!form||form.tagName!=="FORM")return;
+  var action=form.getAttribute("action");
+  if(action==null||action==="")return;
+  if(/^(mailto:|javascript:|tel:)/i.test(action))return;
+  try{
+    if(action.indexOf("://")!==-1){
+      var abs=new URL(action,location.href);
+      if(samePageHost(abs)||isLoopbackHost(abs.hostname)){
+        form.setAttribute("action",underRequest(action));
+      }
+      return;
+    }
+    if(action.charAt(0)==="/") form.setAttribute("action",under(action));
+  }catch(e){}
+},true);
 try{
   try{
     var activeSlug=BASE.indexOf("/p/")===0?BASE.slice(3):"";
     if(activeSlug)document.cookie=${JSON.stringify(SHARE_ACTIVE_COOKIE)}+"="+encodeURIComponent(activeSlug)+"; Path=/; Max-Age=28800; SameSite=Lax"+(location.protocol==="https:"?"; Secure":"");
   }catch(e){}
   var g=typeof window!=="undefined"?window:typeof globalThis!=="undefined"?globalThis:null;
-  function underSocket(u){
-    if(u==null||typeof u!=="string")return u;
-    try{
-      if(u.indexOf("://")!==-1){
-        var x=new URL(u,location.href);
-        if(!samePageHost(x))return u;
-        var p=x.pathname;
-        if(p.indexOf("/socket.io")===0||p.indexOf("/engine.io")===0){
-          x.pathname=under(p);
-          return x.toString();
-        }
-        return u;
+  try{
+    if(g&&g.location){
+      var locAssign=g.location.assign.bind(g.location);
+      var locReplace=g.location.replace.bind(g.location);
+      g.location.assign=function(u){return locAssign(underRequest(String(u)));};
+      g.location.replace=function(u){return locReplace(underRequest(String(u)));};
+      var hrefDesc=Object.getOwnPropertyDescriptor(Location.prototype,"href");
+      if(hrefDesc&&hrefDesc.set){
+        Object.defineProperty(Location.prototype,"href",{
+          configurable:true,
+          enumerable:true,
+          get:hrefDesc.get?function(){return hrefDesc.get.call(this);}:function(){return String(g.location);},
+          set:function(v){return hrefDesc.set.call(this,underRequest(String(v)));}
+        });
       }
-      if(u.charAt(0)==="/"&&(u.indexOf("/socket.io")===0||u.indexOf("/engine.io")===0))return under(u);
-    }catch(e){}
-    return u;
-  }
+    }
+  }catch(e){}
   if(g&&typeof g.WebSocket==="function"){
     var NativeWS=g.WebSocket;
     function WrappedWS(url,protocols){
       var next=url;
       try{
         var parsed=new URL(String(url),location.href);
-        if(samePageHost(parsed)){
-          parsed.pathname=under(parsed.pathname);
-          next=parsed.toString();
+        if(samePageHost(parsed)||isLoopbackHost(parsed.hostname)){
+          next=underRequest(String(url));
         }
       }catch(e){}
       return protocols!==undefined?new NativeWS(next,protocols):new NativeWS(next);
@@ -228,9 +368,9 @@ try{
     var nativeFetch=g.fetch.bind(g);
     g.fetch=function(input,init){
       try{
-        if(typeof input==="string") input=underSocket(input);
+        if(typeof input==="string") input=underRequest(input);
         else if(input&&typeof Request!=="undefined"&&input instanceof Request){
-          var rewritten=underSocket(input.url);
+          var rewritten=underRequest(input.url);
           if(rewritten!==input.url) input=new Request(rewritten,input);
         }
       }catch(e){}
@@ -240,7 +380,7 @@ try{
   if(g&&g.XMLHttpRequest&&g.XMLHttpRequest.prototype){
     var xo=g.XMLHttpRequest.prototype.open;
     g.XMLHttpRequest.prototype.open=function(method,url){
-      if(typeof url==="string") arguments[1]=underSocket(url);
+      if(typeof url==="string") arguments[1]=underRequest(url);
       return xo.apply(this,arguments);
     };
   }

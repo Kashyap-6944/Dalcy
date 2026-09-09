@@ -7,6 +7,7 @@
  */
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import appProxyRouter from './routes/app-proxy.route';
+import authRouter from './routes/auth.route';
 import deploymentActivityRouter from './routes/deployment-activity.route';
 import deploymentLogRouter from './routes/deployment-log.route';
 import deployRouter from './routes/deploy.route';
@@ -14,20 +15,28 @@ import deploymentsRouter from './routes/deployments.route';
 import healthRouter from './routes/health.route';
 import projectRouter from './routes/project.route';
 import shareRouter from './routes/share.route';
+import accountRouter from './routes/account.route';
+import adminRouter from './routes/admin.route';
+import plansRouter from './routes/plans.route';
 import uploadRouter from './routes/upload.route';
+import { UnauthenticatedError } from './identity/current-user.context';
+import {
+  attachSession,
+  corsCredentials,
+  requireAdmin,
+  requireAuth,
+} from './middleware/auth.middleware';
 import { deploymentLog } from './services/deployment-log.service';
 
 /**
  * Creates a configured Express application.
- *
- * Extension points for later milestones:
- * - middleware/   — request logging, auth, validation
- * - routes/       — proxy / runtime control planes
- * - controllers/  — HTTP adapters over domain services
- * - services/     — runtime manager, reverse proxy
  */
 export function createApp(): Express {
   const app = express();
+  // Caddy (or any TLS reverse proxy) sets X-Forwarded-*.
+  app.set('trust proxy', 1);
+
+  app.use(corsCredentials);
 
   // Application edge must stream raw bodies — mount before express.json().
   // `/proxy/:project` and `/proxy/:project/*` both hit the same streaming proxy.
@@ -35,21 +44,40 @@ export function createApp(): Express {
 
   app.use(express.json());
 
-  app.use('/health', healthRouter);
-  app.use('/upload', uploadRouter);
-  app.use(deploymentActivityRouter);
-  app.use(deploymentLogRouter);
-  app.use(projectRouter);
+  app.use(healthRouter);
+  app.use(attachSession);
+  app.use('/auth', authRouter);
+  app.use('/api/v1/auth', authRouter);
   app.use(shareRouter);
-  app.use('/api/v1', deploymentActivityRouter);
-  app.use('/api/v1', deploymentLogRouter);
-  app.use('/api/v1', projectRouter);
   app.use('/api/v1', shareRouter);
-  app.use('/deploy', deployRouter);
-  app.use('/deployments', deploymentsRouter);
+  app.use(plansRouter);
+  app.use('/api/v1', plansRouter);
 
-  // Last-resort JSON error boundary so uncaught middleware errors never crash the process.
+  app.use('/admin', requireAuth, requireAdmin, adminRouter);
+  app.use('/api/v1/admin', requireAuth, requireAdmin, adminRouter);
+
+  app.use('/upload', requireAuth, uploadRouter);
+  app.use(requireAuth, accountRouter);
+  app.use('/api/v1', requireAuth, accountRouter);
+  app.use(requireAuth, deploymentActivityRouter);
+  app.use(requireAuth, deploymentLogRouter);
+  app.use(requireAuth, projectRouter);
+  app.use('/api/v1', requireAuth, deploymentActivityRouter);
+  app.use('/api/v1', requireAuth, deploymentLogRouter);
+  app.use('/api/v1', requireAuth, projectRouter);
+  app.use('/deploy', requireAuth, deployRouter);
+  app.use('/deployments', requireAuth, deploymentsRouter);
+
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof UnauthenticatedError) {
+      res.status(401).json({
+        success: false,
+        code: err.code,
+        error: err.message,
+      });
+      return;
+    }
+
     const deploymentId = readDeploymentIdFromUrl(_req.originalUrl);
     if (deploymentId) {
       deploymentLog.write({

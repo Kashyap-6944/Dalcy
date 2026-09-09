@@ -1,13 +1,16 @@
 /**
  * Deployment registry service.
  *
- * Stores deployment lifecycle metadata in memory for the MVP. The public API
- * is storage-agnostic so a PostgreSQL implementation can replace the Map later.
+ * Stores deployment lifecycle metadata. PostgreSQL is the durable source of
+ * truth when DATABASE_URL is set; an in-memory cache preserves the existing
+ * synchronous read API used by the public proxy.
  */
 import type {
   ProjectFramework,
   ProjectRuntime,
 } from './project-analyzer.service';
+import { isPersistenceEnabled } from '../db/pool';
+import { deploymentRepository } from '../db/repositories/deployment.repository';
 import { deploymentLog } from './deployment-log.service';
 
 export type DeploymentStatus =
@@ -19,6 +22,24 @@ export type DeploymentStatus =
   | 'STOPPED'
   | 'FAILED'
   | 'DELETED';
+
+/** Immutable runtime configuration captured when a deployment is planned. */
+export type DeploymentRuntimeSnapshot = {
+  baseImage: string;
+  installCommand: string;
+  buildCommand: string;
+  startCommand: string;
+  exposedPort: number;
+  healthCheck: string;
+  packageManager?: string;
+  packageManagerVersion?: string | null;
+  packageManagerProvisioning?: string;
+  /** docker run --memory for this app (not host inventory). */
+  memoryLimit?: string;
+  /** docker run --cpus for this app. */
+  cpuLimit?: string;
+  environment: Record<string, string>;
+};
 
 export type DeploymentRegistryRecord = {
   deploymentId: string;
@@ -36,8 +57,12 @@ export type DeploymentRegistryRecord = {
   containerName: string | null;
   hostPort: number | null;
   url: string | null;
+  runtimeSnapshot: DeploymentRuntimeSnapshot | null;
+  /** Immutable uploaded archive size. Counts toward user storage while the row exists. */
+  uploadSizeBytes: number;
   startedAt: string | null;
   completedAt: string | null;
+  createdAt: string;
   updatedAt: string;
 };
 
@@ -47,10 +72,12 @@ export type CreateDeploymentInput = {
   deploymentNumber?: number | null;
   applicationName?: string | null;
   status?: DeploymentStatus;
+  runtimeSnapshot?: DeploymentRuntimeSnapshot | null;
+  uploadSizeBytes?: number;
 };
 
 export type DeploymentUpdate = Partial<
-  Omit<DeploymentRegistryRecord, 'deploymentId' | 'updatedAt'>
+  Omit<DeploymentRegistryRecord, 'deploymentId' | 'createdAt' | 'updatedAt'>
 >;
 
 export class DeploymentRegistryError extends Error {
@@ -60,19 +87,24 @@ export class DeploymentRegistryError extends Error {
   }
 }
 
-/**
- * Process-local implementation. Data is intentionally lost on process restart.
- */
 export class DeploymentRegistryService {
   private readonly deployments = new Map<string, DeploymentRegistryRecord>();
 
-  create(input: CreateDeploymentInput): DeploymentRegistryRecord {
+  hydrate(records: DeploymentRegistryRecord[]): void {
+    this.deployments.clear();
+    for (const record of records) {
+      this.deployments.set(record.deploymentId, cloneRecord(record));
+    }
+  }
+
+  async create(input: CreateDeploymentInput): Promise<DeploymentRegistryRecord> {
     const existing = this.deployments.get(input.deploymentId);
 
     if (existing) {
       return cloneRecord(existing);
     }
 
+    const now = new Date().toISOString();
     const record: DeploymentRegistryRecord = {
       deploymentId: input.deploymentId,
       projectId: input.projectId ?? null,
@@ -87,20 +119,31 @@ export class DeploymentRegistryService {
       containerName: null,
       hostPort: null,
       url: null,
+      runtimeSnapshot: input.runtimeSnapshot ?? null,
+      uploadSizeBytes: input.uploadSizeBytes ?? 0,
       startedAt: null,
       completedAt: null,
-      updatedAt: new Date().toISOString(),
+      createdAt: now,
+      updatedAt: now,
     };
 
     this.deployments.set(record.deploymentId, record);
+    await this.persist(record);
     writeStatusLog(record.deploymentId, record.status, 'Registry record created');
     return cloneRecord(record);
   }
 
-  update(
+  /** Adopt a row already written by a quota reservation. Does not persist. */
+  remember(record: DeploymentRegistryRecord): void {
+    if (!this.deployments.has(record.deploymentId)) {
+      this.deployments.set(record.deploymentId, cloneRecord(record));
+    }
+  }
+
+  async update(
     deploymentId: string,
     update: DeploymentUpdate,
-  ): DeploymentRegistryRecord {
+  ): Promise<DeploymentRegistryRecord> {
     const existing = this.deployments.get(deploymentId);
 
     if (!existing) {
@@ -113,10 +156,12 @@ export class DeploymentRegistryService {
       ...existing,
       ...update,
       deploymentId,
+      createdAt: existing.createdAt,
       updatedAt: new Date().toISOString(),
     };
 
     this.deployments.set(deploymentId, record);
+    await this.persist(record);
     writeStatusLog(deploymentId, record.status, 'Registry updated');
     return cloneRecord(record);
   }
@@ -132,10 +177,14 @@ export class DeploymentRegistryService {
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   }
 
-  delete(deploymentId: string): boolean {
-    const deleted = this.deployments.delete(deploymentId);
+  async delete(deploymentId: string): Promise<boolean> {
+    const existed = this.deployments.delete(deploymentId);
 
-    if (deleted) {
+    if (existed && isPersistenceEnabled()) {
+      await deploymentRepository.delete(deploymentId);
+    }
+
+    if (existed) {
       deploymentLog.write({
         deploymentId,
         source: 'SYSTEM',
@@ -144,7 +193,13 @@ export class DeploymentRegistryService {
       });
     }
 
-    return deleted;
+    return existed;
+  }
+
+  private async persist(record: DeploymentRegistryRecord): Promise<void> {
+    if (isPersistenceEnabled()) {
+      await deploymentRepository.upsert(record);
+    }
   }
 }
 
@@ -153,7 +208,12 @@ export const deploymentRegistry = new DeploymentRegistryService();
 function cloneRecord(
   record: DeploymentRegistryRecord,
 ): DeploymentRegistryRecord {
-  return { ...record };
+  return {
+    ...record,
+    runtimeSnapshot: record.runtimeSnapshot
+      ? { ...record.runtimeSnapshot, environment: { ...record.runtimeSnapshot.environment } }
+      : null,
+  };
 }
 
 function writeStatusLog(

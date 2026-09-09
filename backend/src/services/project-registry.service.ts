@@ -5,11 +5,13 @@
  * immutable execution records. Permanent share links + publish metadata
  * belong to the project — the Share Page is the project's public identity.
  *
- * Future: analytics, comments, feedback, custom domains, and password
- * protection attach here without touching deployment records.
+ * Storage is PostgreSQL when DATABASE_URL is set; an in-memory cache keeps
+ * request-path reads synchronous for the public proxy.
  */
 import { randomUUID } from 'node:crypto';
-import { env } from '../config/env';
+import { isPersistenceEnabled } from '../db/pool';
+import { buildPublicUrl } from '../config/public-url';
+import { projectRepository } from '../db/repositories/project.repository';
 import {
   deploymentRegistry,
   type DeploymentRegistryRecord,
@@ -29,7 +31,9 @@ export type ProjectPublishMetadata = {
 /** Long-lived project identity + permanent share surface. */
 export type ProjectRecord = {
   projectId: string;
-  /** Unique application name (validated by the naming service). */
+  /** Owning user. Required; one owner per project. */
+  ownerId: string;
+  /** Unique application name within an owner (validated by the naming service). */
   name: string;
   /**
    * Permanent public path segment for /p/{shareSlug}.
@@ -85,23 +89,36 @@ export class ProjectRegistryService {
   /** Monotonic per-project counters so deployment numbers are never reused. */
   private readonly deploymentCounters = new Map<string, number>();
 
+  hydrate(records: ProjectRecord[], counters: Map<string, number>): void {
+    this.projects.clear();
+    this.deploymentCounters.clear();
+    for (const record of records) {
+      this.projects.set(record.projectId, cloneProject(record));
+    }
+    for (const [projectId, value] of counters) {
+      this.deploymentCounters.set(projectId, value);
+    }
+  }
+
   /**
-   * Returns the project owning `name`, creating it on first publish.
+   * Returns the project owning `name` for this user, creating it on first publish.
    * Assigns a permanent shareSlug once; subsequent publishes keep it.
    */
-  ensureProject(name: string): ProjectRecord {
-    const existing = this.findByName(name);
+  async ensureProject(name: string, ownerId: string): Promise<ProjectRecord> {
+    const existing = this.findByOwnerAndName(ownerId, name);
 
     if (existing) {
       existing.updatedAt = new Date().toISOString();
+      await this.persist(existing);
       return cloneProject(existing);
     }
 
     const now = new Date().toISOString();
     const record: ProjectRecord = {
       projectId: randomUUID(),
+      ownerId,
       name,
-      shareSlug: this.allocateShareSlug(name),
+      shareSlug: await this.allocateShareSlug(name),
       latestSuccessfulDeploymentId: null,
       shareVisibility: 'public',
       title: null,
@@ -113,18 +130,46 @@ export class ProjectRegistryService {
       updatedAt: now,
     };
 
+    try {
+      if (isPersistenceEnabled()) {
+        await projectRepository.insert(record);
+      }
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        const raced = isPersistenceEnabled()
+          ? await projectRepository.findByOwnerAndName(ownerId, name)
+          : undefined;
+        if (raced) {
+          this.projects.set(raced.projectId, cloneProject(raced));
+          this.deploymentCounters.set(raced.projectId, raced.lastDeploymentNumber);
+          return cloneProject(raced);
+        }
+      }
+      throw error;
+    }
+
     this.projects.set(record.projectId, record);
     return cloneProject(record);
+  }
+
+  /** Adopt a project already written by a quota reservation. Does not persist. */
+  remember(record: ProjectRecord, lastDeploymentNumber = 0): void {
+    if (!this.projects.has(record.projectId)) {
+      this.projects.set(record.projectId, cloneProject(record));
+      if (!this.deploymentCounters.has(record.projectId)) {
+        this.deploymentCounters.set(record.projectId, lastDeploymentNumber);
+      }
+    }
   }
 
   /**
    * Applies publish metadata from publy.json (or dashboard).
    * Only defined (non-undefined) patch keys are written; null clears a field.
    */
-  updateMetadata(
+  async updateMetadata(
     projectId: string,
     patch: ProjectMetadataPatch,
-  ): ProjectRecord | undefined {
+  ): Promise<ProjectRecord | undefined> {
     const record = this.projects.get(projectId);
 
     if (!record) {
@@ -148,6 +193,7 @@ export class ProjectRegistryService {
     }
 
     record.updatedAt = new Date().toISOString();
+    await this.persist(record);
     return cloneProject(record);
   }
 
@@ -155,10 +201,10 @@ export class ProjectRegistryService {
    * Points the permanent share at a newly successful deployment.
    * No-op when the project is missing — never creates a new share URL.
    */
-  setLatestSuccessfulDeployment(
+  async setLatestSuccessfulDeployment(
     projectId: string,
     deploymentId: string,
-  ): ProjectRecord | undefined {
+  ): Promise<ProjectRecord | undefined> {
     const record = this.projects.get(projectId);
 
     if (!record) {
@@ -167,14 +213,22 @@ export class ProjectRegistryService {
 
     record.latestSuccessfulDeploymentId = deploymentId;
     record.updatedAt = new Date().toISOString();
+    await this.persist(record);
     return cloneProject(record);
   }
 
   /**
    * Allocates the next deployment number for a project. Seeded from existing
    * deployment records so adopted containers keep their history position.
+   * When PostgreSQL is enabled, numbering is transactional (SELECT FOR UPDATE).
    */
-  nextDeploymentNumber(projectId: string): number {
+  async nextDeploymentNumber(projectId: string): Promise<number> {
+    if (isPersistenceEnabled()) {
+      const next = await projectRepository.allocateDeploymentNumber(projectId);
+      this.deploymentCounters.set(projectId, next);
+      return next;
+    }
+
     const highestExisting = this.listDeployments(projectId)
       .map((deployment) => deployment.deploymentNumber ?? 0)
       .reduce((max, value) => Math.max(max, value), 0);
@@ -185,13 +239,38 @@ export class ProjectRegistryService {
     return next;
   }
 
+  /** Raise the stored counter when adopting a labelled historical number. */
+  async noteDeploymentNumber(
+    projectId: string,
+    deploymentNumber: number,
+  ): Promise<void> {
+    const current = this.deploymentCounters.get(projectId) ?? 0;
+    if (deploymentNumber > current) {
+      this.deploymentCounters.set(projectId, deploymentNumber);
+    }
+
+    if (isPersistenceEnabled()) {
+      await projectRepository.raiseDeploymentCounter(projectId, deploymentNumber);
+    }
+  }
+
   get(projectId: string): ProjectView | undefined {
     const record = this.projects.get(projectId);
     return record ? this.toView(record) : undefined;
   }
 
-  getByName(name: string): ProjectView | undefined {
-    const record = this.findByName(name);
+  getForUser(projectId: string, ownerId: string): ProjectView | undefined {
+    const record = this.projects.get(projectId);
+    if (!record || record.ownerId !== ownerId) {
+      return undefined;
+    }
+    return this.toView(record);
+  }
+
+  getByName(name: string, ownerId?: string): ProjectView | undefined {
+    const record = ownerId
+      ? this.findByOwnerAndName(ownerId, name)
+      : [...this.projects.values()].find((project) => project.name === name);
     return record ? this.toView(record) : undefined;
   }
 
@@ -203,9 +282,10 @@ export class ProjectRegistryService {
     return record ? this.toView(record) : undefined;
   }
 
-  /** All projects, most recently updated first. */
-  list(): ProjectView[] {
+  /** Projects owned by `ownerId`, most recently updated first. */
+  listForUser(ownerId: string): ProjectView[] {
     return [...this.projects.values()]
+      .filter((record) => record.ownerId === ownerId)
       .map((record) => this.toView(record))
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   }
@@ -236,27 +316,44 @@ export class ProjectRegistryService {
     return deploymentRegistry.get(record.latestSuccessfulDeploymentId);
   }
 
-  private allocateShareSlug(name: string): string {
+  private async persist(record: ProjectRecord): Promise<void> {
+    if (isPersistenceEnabled()) {
+      await projectRepository.update(record);
+    }
+  }
+
+  private async allocateShareSlug(name: string): Promise<string> {
     const base = name.trim().toLowerCase();
-    if (!this.isShareSlugTaken(base)) {
+    if (!(await this.isShareSlugTaken(base))) {
       return base;
     }
 
     let suffix = 2;
-    while (this.isShareSlugTaken(`${base}-${suffix}`)) {
+    while (await this.isShareSlugTaken(`${base}-${suffix}`)) {
       suffix += 1;
     }
     return `${base}-${suffix}`;
   }
 
-  private isShareSlugTaken(shareSlug: string): boolean {
-    return [...this.projects.values()].some(
-      (project) => project.shareSlug === shareSlug,
-    );
+  private async isShareSlugTaken(shareSlug: string): Promise<boolean> {
+    if ([...this.projects.values()].some((project) => project.shareSlug === shareSlug)) {
+      return true;
+    }
+
+    if (isPersistenceEnabled()) {
+      return projectRepository.isShareSlugTaken(shareSlug);
+    }
+
+    return false;
   }
 
-  private findByName(name: string): ProjectRecord | undefined {
-    return [...this.projects.values()].find((record) => record.name === name);
+  private findByOwnerAndName(
+    ownerId: string,
+    name: string,
+  ): ProjectRecord | undefined {
+    return [...this.projects.values()].find(
+      (record) => record.ownerId === ownerId && record.name === name,
+    );
   }
 
   private toView(record: ProjectRecord): ProjectView {
@@ -286,10 +383,7 @@ export class ProjectRegistryService {
   }
 }
 
-/** Canonical browser URL — Publy edge, not a Docker port. */
-export function buildPublicUrl(shareSlug: string): string {
-  return `${env.publicAppBaseUrl}/p/${shareSlug}`;
-}
+export { buildPublicUrl } from '../config/public-url';
 
 /** @deprecated Use buildPublicUrl. */
 export function buildShareUrl(shareSlug: string): string {
@@ -319,6 +413,15 @@ function normalizeAssetRef(value: string | null): string | null {
 
 function cloneProject(record: ProjectRecord): ProjectRecord {
   return { ...record };
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code: string }).code === '23505'
+  );
 }
 
 /** Shared singleton used by upload, project API, orchestrator, and reconciler. */

@@ -246,6 +246,147 @@ assert.match(
   "boot script marks the active public app for origin /socket.io",
 );
 
+function runBootWithNetwork(startHref: string) {
+  class FakeLocation {
+    _url: URL;
+    constructor(href: string) {
+      this._url = new URL(href);
+    }
+    get href() {
+      return this._url.href;
+    }
+    get origin() {
+      return this._url.origin;
+    }
+    get host() {
+      return this._url.host;
+    }
+    get protocol() {
+      return this._url.protocol;
+    }
+    get search() {
+      return this._url.search;
+    }
+    get hash() {
+      return this._url.hash;
+    }
+  }
+  Object.defineProperty(FakeLocation.prototype, "pathname", {
+    configurable: true,
+    enumerable: true,
+    get() {
+      return (this as FakeLocation)._url.pathname;
+    },
+  });
+
+  const location = new FakeLocation(startHref);
+  const history = {
+    state: null as Record<string, unknown> | null,
+    pushState(state: Record<string, unknown>, _title: string, url?: string) {
+      this.state = state;
+      if (url != null && url !== "") {
+        location._url = new URL(String(url), location._url);
+      }
+    },
+    replaceState(state: Record<string, unknown>, _title: string, url?: string) {
+      this.state = state;
+      if (url != null && url !== "") {
+        location._url = new URL(String(url), location._url);
+      }
+    },
+  };
+
+  const document = {
+    cookie: "",
+    baseEl: { tagName: "BASE" },
+    querySelector(sel: string) {
+      return sel === "base" ? this.baseEl : null;
+    },
+    addEventListener() {},
+  };
+
+  const fetchUrls: string[] = [];
+  function FakeXHR(this: { url?: string; method?: string }) {
+    this.url = undefined;
+    this.method = undefined;
+  }
+  FakeXHR.prototype.open = function (
+    this: { url?: string; method?: string },
+    method: string,
+    url: string,
+  ) {
+    this.method = method;
+    this.url = url;
+  };
+
+  function FakeWebSocket(this: { url: string }, url: string) {
+    this.url = String(url);
+  }
+
+  const sandbox = {
+    Location: FakeLocation,
+    Document: { prototype: { querySelector: document.querySelector } },
+    URL,
+    location,
+    history,
+    document,
+    WebSocket: FakeWebSocket,
+    XMLHttpRequest: FakeXHR,
+    fetch(input: string) {
+      fetchUrls.push(String(input));
+      return Promise.resolve({ ok: true });
+    },
+  };
+  const context = vm.createContext(sandbox);
+  context.window = context;
+  context.globalThis = context;
+  Object.defineProperty(context.Document.prototype, "querySelector", {
+    configurable: true,
+    writable: true,
+    value: document.querySelector.bind(document),
+  });
+
+  vm.runInContext(buildBootScript(base), context);
+  return { location, history, document, context, fetchUrls, FakeXHR };
+}
+
+const apiBoot = runBootWithNetwork("http://localhost:3000/p/app-60327074/login");
+const xhr = new apiBoot.context.XMLHttpRequest();
+xhr.open("POST", "/api/auth/login");
+assert.equal(
+  xhr.url,
+  "/p/app-60327074/api/auth/login",
+  "axios-style absolute /api path must be prefixed under /p/<slug>",
+);
+
+xhr.open("POST", "http://127.0.0.1:5000/api/auth/login");
+assert.equal(
+  xhr.url,
+  "http://localhost:3000/p/app-60327074/api/auth/login",
+  "hardcoded loopback API baseURL must be remapped onto the public proxy",
+);
+
+xhr.open("POST", "http://localhost:5000/api/auth/register");
+assert.equal(
+  xhr.url,
+  "http://localhost:3000/p/app-60327074/api/auth/register",
+  "localhost:<backend-port> API calls must use the public path",
+);
+
+xhr.open("GET", "https://cdn.example.com/v1/data");
+assert.equal(
+  xhr.url,
+  "https://cdn.example.com/v1/data",
+  "external API hosts must not be rewritten",
+);
+
+apiBoot.context.fetch("/api/hello");
+assert.equal(
+  apiBoot.fetchUrls.at(-1),
+  "/p/app-60327074/api/hello",
+  "fetch(/api/...) must be prefixed under /p/<slug>",
+);
+
 assert.equal(
   readOriginProxySlug({
     pathname: "/socket.io/",

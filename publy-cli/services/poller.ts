@@ -24,6 +24,7 @@ export async function pollUntilRunning(
   const { pollIntervalMs, pollTimeoutMs } = getConfig();
   const deadline = Date.now() + pollTimeoutMs;
   let previousStatus: DeploymentStatus | undefined;
+  let previousQueued = false;
 
   while (Date.now() < deadline) {
     if (signal?.aborted) {
@@ -31,9 +32,11 @@ export async function pollUntilRunning(
     }
 
     const deployment = await publyApi.getDeployment(deploymentId);
+    const queued = Boolean(deployment.queued);
 
-    if (deployment.status !== previousStatus) {
+    if (deployment.status !== previousStatus || queued !== previousQueued) {
       previousStatus = deployment.status;
+      previousQueued = queued;
       onStatus?.(deployment.status, deployment);
     }
 
@@ -45,6 +48,12 @@ export async function pollUntilRunning(
       deployment.status === 'FAILED' ||
       deployment.status === 'DELETED'
     ) {
+      const failure = deployment.failure;
+      if (failure) {
+        throw new Error(
+          [failure.explanation, failure.hint].filter(Boolean).join('\n\n'),
+        );
+      }
       throw new Error(
         `Deployment ${deploymentId} entered ${deployment.status} state.`,
       );

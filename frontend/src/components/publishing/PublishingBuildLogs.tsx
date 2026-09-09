@@ -14,6 +14,7 @@ interface PublishingBuildLogsProps {
   /** Stop auto-refresh UI updates and show completion banner. */
   frozen?: boolean;
   complete?: boolean;
+  summary?: string | null;
 }
 
 const levelColor: Record<DeploymentLogLevel, string> = {
@@ -47,20 +48,13 @@ export function PublishingBuildLogs({
   logs,
   frozen = false,
   complete = false,
+  summary = null,
 }: PublishingBuildLogsProps) {
   const [expanded, setExpanded] = useState(false);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
-  const didAutoExpandComplete = useRef(false);
   const seenIds = useRef(new Set<string>());
   const [freshIds, setFreshIds] = useState<Set<string>>(() => new Set());
-
-  useEffect(() => {
-    if (complete && !didAutoExpandComplete.current) {
-      didAutoExpandComplete.current = true;
-      setExpanded(true);
-    }
-  }, [complete]);
 
   useEffect(() => {
     const next = new Set<string>();
@@ -105,7 +99,9 @@ export function PublishingBuildLogs({
       >
         <div className="flex items-center gap-2.5">
           <Terminal className="h-3.5 w-3.5 text-zinc-500" />
-          <span className="text-xs font-medium text-zinc-300">Build logs</span>
+          <span className="text-xs font-medium text-zinc-300">
+            View detailed logs
+          </span>
           <motion.span
             key={logs.length}
             initial={{ opacity: 0.4 }}
@@ -136,6 +132,16 @@ export function PublishingBuildLogs({
       </motion.button>
 
       <AnimatePresence initial={false}>
+        {!expanded && summary && (
+          <motion.p
+            key={summary}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            className="border-t border-white/[0.06] px-4 py-2.5 font-mono text-[11px] text-zinc-500"
+          >
+            {summary}
+          </motion.p>
+        )}
         {expanded && (
           <motion.div
             key="terminal"
