@@ -230,6 +230,17 @@ export async function uploadProject(req: UploadRequest, res: Response): Promise<
       return;
     }
 
+    console.error('[UPLOAD_CONTROLLER_ERROR]', {
+      deploymentId: req.deploymentId,
+      error: error instanceof Error
+        ? {
+            name: error.name,
+            message: error.message,
+            stack: error.stack,
+          }
+        : error,
+    });
+
     res.status(500).json({
       success: false,
       error: 'Failed to store uploaded project.',
