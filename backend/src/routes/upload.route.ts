@@ -10,6 +10,11 @@ import {
   assignDeploymentId,
   uploadProjectMiddleware,
 } from '../middleware/upload.middleware';
+import {
+  attachSession,
+  requireAuth,
+} from '../middleware/auth.middleware';
+
 
 const uploadRouter: Router = Router();
 
@@ -17,6 +22,12 @@ const uploadRouter: Router = Router();
  * POST /
  * Accepts multipart/form-data field `project` (ZIP only, max 250MB).
  */
-uploadRouter.post('/', assignDeploymentId, uploadProjectMiddleware, uploadProject);
-
+uploadRouter.post(
+  '/',
+  attachSession,
+  requireAuth,
+  assignDeploymentId,
+  uploadProjectMiddleware,
+  uploadProject,
+);
 export default uploadRouter;
