@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import multer, { MulterError } from 'multer';
 import { env } from '../config/env';
+import { currentUserContext } from '../identity/current-user.context';
 import { deploymentLog } from '../services/deployment-log.service';
 
 /** Augments Express Request with the deployment id assigned for this upload. */
@@ -28,7 +29,11 @@ const ALLOWED_ZIP_MIME_TYPES = new Set([
  * Assigns a UUID deploymentId before Multer runs so storage paths never
  * depend on the client-supplied filename.
  */
-export function assignDeploymentId(req: UploadRequest, _res: Response, next: NextFunction): void {
+export function assignDeploymentId(
+  req: UploadRequest,
+  _res: Response,
+  next: NextFunction,
+): void {
   req.deploymentId = randomUUID();
   next();
 }
@@ -51,7 +56,11 @@ function zipFileFilter(
     return;
   }
 
-  cb(new Error('Only ZIP files are allowed. Upload a .zip under the "project" field.'));
+  cb(
+    new Error(
+      'Only ZIP files are allowed. Upload a .zip under the "project" field.',
+    ),
+  );
 }
 
 const storage = multer.diskStorage({
@@ -81,6 +90,7 @@ const storage = multer.diskStorage({
       cb(null, destination);
     });
   },
+
   // Never trust the client filename — always persist as project.zip.
   filename: (_req, _file, cb) => {
     cb(null, 'project.zip');
@@ -99,9 +109,20 @@ const uploader = multer({
 /**
  * Multer handler for field `project`. Wrapped so Multer errors become JSON
  * 400 responses instead of unhandled Express failures.
+ *
+ * The authenticated user is captured before Multer starts and explicitly
+ * restored before calling next(), ensuring the request-scoped
+ * AsyncLocalStorage context is available to the upload controller.
  */
-export function uploadProjectMiddleware(req: Request, res: Response, next: NextFunction): void {
+export function uploadProjectMiddleware(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
+  const currentUser = currentUserContext.tryGetCurrentUser();
+
   const deploymentId = (req as UploadRequest).deploymentId;
+
   if (deploymentId) {
     deploymentLog.write({
       deploymentId,
@@ -113,12 +134,19 @@ export function uploadProjectMiddleware(req: Request, res: Response, next: NextF
 
   uploader.single('project')(req, res, (err: unknown) => {
     if (!err) {
-      next();
+      if (currentUser) {
+        currentUserContext.run(currentUser, () => {
+          next();
+        });
+      } else {
+        next();
+      }
       return;
     }
 
     if (err instanceof MulterError) {
       writeUploadError(deploymentId, err.message);
+
       if (err.code === 'LIMIT_FILE_SIZE') {
         res.status(413).json({
           success: false,
